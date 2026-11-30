@@ -249,9 +249,12 @@ public class MetadataBitstreamRestRepositoryIT extends AbstractControllerIntegra
                         .value(hasItem(is((int) bitstream.getSizeBytes()))))
                 .andExpect(jsonPath("$._embedded.metadatabitstreams[*].canPreview")
                         .value(Matchers.containsInAnyOrder(Matchers.is(false))))
-                .andExpect(jsonPath("$._embedded.metadatabitstreams[*].fileInfo").exists())
+                // file.preview.enabled=false must block HTML preview generation too, not just non-HTML formats.
+                .andExpect(jsonPath("$._embedded.metadatabitstreams[0].fileInfo", hasSize(0)))
                 .andExpect(jsonPath("$._embedded.metadatabitstreams[*].checksum")
                         .value(Matchers.containsInAnyOrder(Matchers.containsString(bitstream.getChecksum()))));
+        assertFalse("Expects HTML preview content not to be generated when previewing is disabled by cfg.",
+                previewContentService.hasPreview(context, bitstream));
         ItemBuilder.deleteItem(item.getID());
         CollectionBuilder.deleteCollection(col.getID());
         configurationService.setProperty("file.preview.enabled", canPreview);

@@ -127,16 +127,17 @@ public class MetadataBitstreamRestRepository extends DSpaceRestRepository<Metada
                 String url = previewContentService.composePreviewURL(context, item, bitstream, contextPath);
                 List<FileInfo> fileInfos = new ArrayList<>();
                 boolean canPreview = previewContentService.canPreview(context, bitstream, true);
-                String mimeType = bitstream.getFormat(context).getMIMEType();
-                if (StringUtils.equals(mimeType, TEXT_HTML_MIME_TYPE) || canPreview) {
+                // canPreview covers both file.preview.enabled and READ authorization
+                if (canPreview) {
                     try {
                         // Generate new content if we didn't find any
                         if (!previewContentService.hasPreview(context, bitstream)) {
-                            boolean isHtml = StringUtils.equals(mimeType, TEXT_HTML_MIME_TYPE);
                             boolean allowComposePreviewContent = configurationService.getBooleanProperty
                                     ("create.file-preview.on-item-page-load", false);
                             // HTML is never stored to database because its content could be longer
                             // than the limit of the database column
+                            String mimeType = bitstream.getFormat(context).getMIMEType();
+                            boolean isHtml = StringUtils.equals(mimeType, TEXT_HTML_MIME_TYPE);
                             if (isHtml || allowComposePreviewContent) {
                                 try {
                                     fileInfos.addAll(previewContentService.getFilePreviewContent(context, bitstream));
