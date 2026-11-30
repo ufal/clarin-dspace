@@ -18,6 +18,7 @@ import java.net.URISyntaxException;
 import java.net.URLConnection;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -76,6 +77,7 @@ import org.dspace.importer.external.exception.FileMultipleOccurencesException;
 import org.dspace.importer.external.metadatamapping.MetadatumDTO;
 import org.dspace.importer.external.service.ImportService;
 import org.dspace.services.ConfigurationService;
+import org.dspace.storage.secure.SecureFileAccess;
 import org.dspace.submit.factory.SubmissionServiceFactory;
 import org.dspace.submit.service.SubmissionConfigService;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -469,7 +471,10 @@ public class WorkspaceItemRestRepository extends DSpaceRestRepository<WorkspaceI
             throw new AuthorizeException("Only an administrator can upload a file from the server.");
         }
 
-        File file = new File(fileName);
+        String[] allowedDirs = configurationService.getArrayProperty("upload.big.file.allowed.dirs",
+                new String[] {System.getProperty("java.io.tmpdir")});
+        File file = SecureFileAccess.validatePathForRead(fileName, Arrays.asList(allowedDirs),
+                "upload a file from the server").toFile();
         String mimeType = URLConnection.guessContentTypeFromName(file.getName());
 
         BigMultipartFile multipartFile = new BigMultipartFile(file.getName(), file.getName(), mimeType,
