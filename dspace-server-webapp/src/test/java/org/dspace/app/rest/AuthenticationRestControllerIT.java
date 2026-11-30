@@ -1003,6 +1003,12 @@ public class AuthenticationRestControllerIT extends AbstractControllerIntegratio
     }
 
     @Test
+    public void testLoginWithCredentialsInQueryStringFails() throws Exception {
+        getClient().perform(post("/api/authn/login?user={user}&password={password}", eperson.getEmail(), password))
+                   .andExpect(status().isUnauthorized());
+    }
+
+    @Test
     public void testLoginEmptyRequest() throws Exception {
         getClient().perform(post("/api/authn/login"))
                    .andExpect(status().isUnauthorized())
