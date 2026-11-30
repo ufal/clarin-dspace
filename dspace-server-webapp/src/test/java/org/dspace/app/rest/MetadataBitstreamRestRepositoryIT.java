@@ -418,6 +418,49 @@ public class MetadataBitstreamRestRepositoryIT extends AbstractControllerIntegra
         }
     }
 
+    /**
+     * Reproduces https://github.com/ufal/clarin-dspace/issues/1446
+     * With `create.file-preview.on-item-page-load=false` (the default), HTML preview content must still be
+     * generated live on each request, even though it is never stored in the database.
+     */
+    @Test
+    public void previewForHtmlFileWhenComposeOnLoadIsDisabled() throws Exception {
+        boolean allowComposePreviewContent =
+                configurationService.getBooleanProperty("create.file-preview.on-item-page-load", false);
+        configurationService.setProperty("create.file-preview.on-item-page-load", false);
+
+        context.turnOffAuthorisationSystem();
+        Collection col = CollectionBuilder.createCollection(context, parentCommunity).withName("Collection2").build();
+        Item item = ItemBuilder.createItem(context, col).withAuthor(AUTHOR).build();
+
+        try {
+            Bitstream bitstream;
+            try (InputStream is = getClass().getResourceAsStream("assetstore/hello.html")) {
+                bitstream = BitstreamBuilder.
+                        createBitstream(context, item, is)
+                        .withName("hello.html")
+                        .withDescription("HTML file")
+                        .withMimeType("text/html")
+                        .build();
+            }
+            context.restoreAuthSystemState();
+
+            assertFalse("Expects preview content not created yet.",
+                    previewContentService.hasPreview(context, bitstream));
+
+            // Even with the property disabled, the HTML preview must be generated and returned live.
+            checkFilePreview(item, true, 1);
+
+            // HTML preview content is never persisted, regardless of the property's value.
+            assertFalse("Expects HTML preview content not to be stored in the database.",
+                    previewContentService.hasPreview(context, bitstream));
+        } finally {
+            ItemBuilder.deleteItem(item.getID());
+            CollectionBuilder.deleteCollection(col.getID());
+            configurationService.setProperty("create.file-preview.on-item-page-load", allowComposePreviewContent);
+        }
+    }
+
     @Test
     public void previewNotAllowedWhenClarinLicenceAgreementIsNeeded() throws Exception {
         context.turnOffAuthorisationSystem();
