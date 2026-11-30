@@ -8,6 +8,8 @@
 package org.dspace.app.rest.security.clarin;
 
 import java.io.IOException;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
@@ -325,7 +327,7 @@ public class ClarinShibbolethLoginFilter extends StatelessLoginFilter {
         }
 
         // Validate that the redirectURL matches either the server or UI hostname. It *cannot* be an arbitrary URL.
-        String redirectHostName = Utils.getHostName(redirectUrl);
+        String redirectHostName = isPlainHttpUrl(redirectUrl) ? Utils.getHostName(redirectUrl) : null;
         String serverHostName = Utils.getHostName(configurationService.getProperty("dspace.server.url"));
         ArrayList<String> allowedHostNames = new ArrayList<>();
         allowedHostNames.add(serverHostName);
@@ -334,7 +336,8 @@ public class ClarinShibbolethLoginFilter extends StatelessLoginFilter {
             allowedHostNames.add(Utils.getHostName(url));
         }
 
-        if (StringUtils.equalsAnyIgnoreCase(redirectHostName, allowedHostNames.toArray(new String[0]))) {
+        if (redirectHostName != null
+                && StringUtils.equalsAnyIgnoreCase(redirectHostName, allowedHostNames.toArray(new String[0]))) {
             log.debug("Shibboleth redirecting to " + redirectUrl);
             // Encode the UTF-8 characters from redirect URL to UTF-8, to ensure it's properly encoded for the browser
             String encodedRedirectUrl = org.dspace.app.rest.utils.Utils.encodeNonAsciiCharacters(redirectUrl);
@@ -347,6 +350,22 @@ public class ClarinShibbolethLoginFilter extends StatelessLoginFilter {
                     ". URL doesn't match hostname of server or UI!");
             response.sendError(HttpServletResponse.SC_BAD_REQUEST,
                     "Invalid redirectURL! Must match server or ui hostname.");
+        }
+    }
+
+    /**
+     * True for an absolute http(s) URL without user info and without a backslash.
+     */
+    private static boolean isPlainHttpUrl(String url) {
+        if (url.indexOf('\\') >= 0) {
+            return false;
+        }
+        try {
+            URI uri = new URI(url);
+            return StringUtils.equalsAnyIgnoreCase(uri.getScheme(), "http", "https")
+                    && uri.getRawUserInfo() == null && StringUtils.isNotBlank(uri.getHost());
+        } catch (URISyntaxException e) {
+            return false;
         }
     }
 
