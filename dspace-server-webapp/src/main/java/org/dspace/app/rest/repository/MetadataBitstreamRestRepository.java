@@ -127,27 +127,25 @@ public class MetadataBitstreamRestRepository extends DSpaceRestRepository<Metada
                 String url = previewContentService.composePreviewURL(context, item, bitstream, contextPath);
                 List<FileInfo> fileInfos = new ArrayList<>();
                 boolean canPreview = previewContentService.canPreview(context, bitstream, true);
-                String mimeType = bitstream.getFormat(context).getMIMEType();
-                // HTML content could be longer than the limit, so we do not store it in the DB.
-                // It has to be generated even if property is false.
-                if (StringUtils.equals(mimeType, TEXT_HTML_MIME_TYPE) || canPreview) {
+                // canPreview covers both file.preview.enabled and READ authorization
+                if (canPreview) {
                     try {
                         // Generate new content if we didn't find any
                         if (!previewContentService.hasPreview(context, bitstream)) {
                             boolean allowComposePreviewContent = configurationService.getBooleanProperty
                                     ("create.file-preview.on-item-page-load", false);
-                            if (allowComposePreviewContent) {
+                            // HTML is never stored to database because its content could be longer
+                            // than the limit of the database column
+                            String mimeType = bitstream.getFormat(context).getMIMEType();
+                            boolean isHtml = StringUtils.equals(mimeType, TEXT_HTML_MIME_TYPE);
+                            if (isHtml || allowComposePreviewContent) {
                                 try {
                                     fileInfos.addAll(previewContentService.getFilePreviewContent(context, bitstream));
                                 } catch (AuthorizeException e) {
                                     log.warn("Cannot create preview content for bitstream: {} because: {}",
                                             bitstream.getID(), e.getMessage());
                                 }
-                                // Do not store HTML content in the database because it could be longer than the limit
-                                // of the database column
-                                if (!fileInfos.isEmpty() &&
-                                    !StringUtils.equals(TEXT_HTML_MIME_TYPE,
-                                            bitstream.getFormat(context).getMIMEType())) {
+                                if (!fileInfos.isEmpty() && !isHtml) {
                                     for (FileInfo fi : fileInfos) {
                                         previewContentService.createPreviewContent(context, bitstream, fi);
                                     }
