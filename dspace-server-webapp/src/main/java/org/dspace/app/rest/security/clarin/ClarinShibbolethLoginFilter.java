@@ -8,13 +8,12 @@
 package org.dspace.app.rest.security.clarin;
 
 import java.io.IOException;
-import java.net.URI;
-import java.net.URISyntaxException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Objects;
+import java.util.regex.Pattern;
 import javax.servlet.FilterChain;
 import javax.servlet.ServletException;
 import javax.servlet.http.HttpServletRequest;
@@ -81,6 +80,8 @@ public class ClarinShibbolethLoginFilter extends StatelessLoginFilter {
     public static final String USER_WITHOUT_EMAIL_EXCEPTION = "UserWithoutEmailException";
     public static final String MISSING_HEADERS_FROM_IDP = "MissingHeadersFromIpd";
     private static final String AUTHORIZATION_HEADER = "Authorization";
+    private static final Pattern PLAIN_HTTP_URL =
+            Pattern.compile("(?i)https?://[^/?#@\\\\]+([/?#].*)?", Pattern.DOTALL);
 
     public static final String VERIFICATION_TOKEN_HEADER = "Verification-Token";
 
@@ -354,20 +355,11 @@ public class ClarinShibbolethLoginFilter extends StatelessLoginFilter {
     }
 
     /**
-     * True for an absolute http(s) URL without user info and without a backslash.
+     * True for an absolute http(s) URL whose host part has no user info and no backslash.
+     * The path and query are not checked, the host check is done by the caller.
      */
     private static boolean isPlainHttpUrl(String url) {
-        if (StringUtils.isBlank(url) || url.indexOf('\\') >= 0) {
-            return false;
-        }
-        try {
-            URI uri = new URI(url);
-            String authority = uri.getRawAuthority();
-            return StringUtils.equalsAnyIgnoreCase(uri.getScheme(), "http", "https")
-                    && StringUtils.isNotBlank(authority) && authority.indexOf('@') < 0;
-        } catch (URISyntaxException e) {
-            return false;
-        }
+        return url != null && PLAIN_HTTP_URL.matcher(url).matches();
     }
 
     /**
