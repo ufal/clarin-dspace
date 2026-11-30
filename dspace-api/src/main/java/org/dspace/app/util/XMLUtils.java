@@ -385,7 +385,9 @@ public class XMLUtils {
                 throw new SAXException("File not found or not readable: " + resolvedPath);
             }
 
-            return new InputSource(new FileInputStream(file));
+            InputSource source = new InputSource(new FileInputStream(file));
+            source.setSystemId(resolvedPath.toUri().toString());
+            return source;
         }
     }
 

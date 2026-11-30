@@ -97,7 +97,7 @@ public class StatelessLoginFilter extends AbstractAuthenticationProcessingFilter
                     return true;
                 }
             } catch (IllegalArgumentException e) {
-                log.debug("Malformed query parameter {}", param);
+                log.debug("Malformed query parameter name in a login request");
             }
         }
         return false;

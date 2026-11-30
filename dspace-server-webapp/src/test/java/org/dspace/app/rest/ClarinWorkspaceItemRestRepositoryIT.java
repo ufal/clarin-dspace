@@ -190,8 +190,10 @@ public class ClarinWorkspaceItemRestRepositoryIT extends AbstractControllerInteg
 
     @Test
     public void uploadFileFromServerOutsideAllowedDirsIsRefused() throws Exception {
-        File file = new File(configurationService.getProperty("dspace.dir"), "outside-upload.txt");
+        File file = new File(tempFolder.newFolder("outside"), "data.txt");
         FileUtils.writeStringToFile(file, "data", StandardCharsets.UTF_8);
+        configurationService.setProperty("upload.big.file.allowed.dirs",
+                tempFolder.newFolder("allowed").getAbsolutePath());
         try {
             WorkspaceItem wItem = createWorkspaceItemWithServerFile(file);
 
@@ -203,7 +205,7 @@ public class ClarinWorkspaceItemRestRepositoryIT extends AbstractControllerInteg
 
             assertPatchRolledBack(wItem);
         } finally {
-            FileUtils.deleteQuietly(file);
+            configurationService.setProperty("upload.big.file.allowed.dirs", null);
         }
     }
 

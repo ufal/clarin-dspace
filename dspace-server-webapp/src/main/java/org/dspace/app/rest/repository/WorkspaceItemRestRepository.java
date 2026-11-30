@@ -490,7 +490,7 @@ public class WorkspaceItemRestRepository extends DSpaceRestRepository<WorkspaceI
         // delete file
         boolean shouldDeleteFile = configurationService.getBooleanProperty("delete.big.file.after.upload", false);
         if (shouldDeleteFile) {
-            FileUtils.forceDelete(file);
+            FileUtils.forceDelete(new File(fileName));
         }
     }
 

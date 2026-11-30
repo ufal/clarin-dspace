@@ -268,7 +268,7 @@ public class RegistryLoader {
         ParserConfigurationException, SAXException {
 
         File inputFile = new File(filename);
-        String inputFileDir = inputFile.toPath().normalize().getParent().toString();
+        String inputFileDir = inputFile.toPath().toAbsolutePath().normalize().getParent().toString();
 
         // This XML builder will *not* disable external entities as XML
         // registries are considered trusted content. However, it will

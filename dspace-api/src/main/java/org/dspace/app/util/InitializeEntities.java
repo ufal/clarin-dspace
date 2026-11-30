@@ -138,7 +138,7 @@ public class InitializeEntities {
     private void parseXMLToRelations(Context context, String fileLocation) throws AuthorizeException {
         try {
             File fXmlFile = new File(fileLocation);
-            String inputFileDir = fXmlFile.toPath().normalize().getParent().toString();
+            String inputFileDir = fXmlFile.toPath().toAbsolutePath().normalize().getParent().toString();
 
             // This XML builder will allow external entities, so the relationship types XML should
             // be considered trusted by administrators. However, it will
