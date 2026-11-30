@@ -357,13 +357,14 @@ public class ClarinShibbolethLoginFilter extends StatelessLoginFilter {
      * True for an absolute http(s) URL without user info and without a backslash.
      */
     private static boolean isPlainHttpUrl(String url) {
-        if (url.indexOf('\\') >= 0) {
+        if (StringUtils.isBlank(url) || url.indexOf('\\') >= 0) {
             return false;
         }
         try {
             URI uri = new URI(url);
+            String authority = uri.getRawAuthority();
             return StringUtils.equalsAnyIgnoreCase(uri.getScheme(), "http", "https")
-                    && uri.getRawUserInfo() == null && StringUtils.isNotBlank(uri.getHost());
+                    && StringUtils.isNotBlank(authority) && authority.indexOf('@') < 0;
         } catch (URISyntaxException e) {
             return false;
         }

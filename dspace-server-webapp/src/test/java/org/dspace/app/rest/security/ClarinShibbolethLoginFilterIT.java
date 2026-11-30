@@ -485,7 +485,7 @@ public class ClarinShibbolethLoginFilterIT extends AbstractControllerIntegration
         String[] rejected = {
             "http://dspace.org\\@localhost:4000/home",
             "http://dspace.org@localhost:4000/home",
-            "javascript://localhost:4000/%0aalert(1)"
+            "ftp://localhost:4000/home"
         };
         for (String redirectUrl : rejected) {
             getClient().perform(get("/api/authn/shibboleth")
