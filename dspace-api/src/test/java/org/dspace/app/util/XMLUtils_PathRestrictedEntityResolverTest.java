@@ -135,7 +135,7 @@ public class XMLUtils_PathRestrictedEntityResolverTest {
 
     @Test
     public void multipleAllowedPaths_isResolvedForSecondPath() throws Exception {
-        // Provide multiple allowedBatPaths
+        // Provide multiple allowedBasePaths
         PathRestrictedEntityResolver resolver = new PathRestrictedEntityResolver(
             disallowedFolder.getRoot().toString(), allowedDir.toString());
 
