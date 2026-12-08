@@ -16,7 +16,9 @@ sed -i "s/\${APACHE_SERVER_NAME}/$APACHE_SERVER_NAME/g" /etc/shibboleth/shibbole
 
 # Create the SP key pair and the Apache test certificate on the first start, so no private key is in the image.
 # Existing or mounted files are kept (-b makes shib-keygen exit 0 instead of failing), and a half pair stops the start.
-shib-keygen -b -o /etc/shibboleth -h "$APACHE_SERVER_NAME" -e "https://$APACHE_SERVER_NAME/shibboleth"
+# With -b, shib-keygen hides openssl errors and its exit status comes from chown/chgrp,
+# so the pair check below decides and names the likely cause.
+shib-keygen -b -o /etc/shibboleth -h "$APACHE_SERVER_NAME" -e "https://$APACHE_SERVER_NAME/shibboleth" || true
 if [ ! -e /etc/ssl/certs/ssl-cert-snakeoil.pem ] && [ ! -e /etc/ssl/private/ssl-cert-snakeoil.key ]; then
     DEBIAN_FRONTEND=noninteractive make-ssl-cert generate-default-snakeoil
 fi
@@ -24,6 +26,7 @@ fi
 non_empty_file() { [ -f "$1" ] && [ -s "$1" ]; }
 if ! non_empty_file /etc/shibboleth/sp-key.pem || ! non_empty_file /etc/shibboleth/sp-cert.pem; then
     echo "Both sp-key.pem and sp-cert.pem must exist in /etc/shibboleth." >&2
+    echo "If they are not mounted, shib-keygen failed: APACHE_SERVER_NAME must be a host name of at most 64 characters." >&2
     exit 1
 fi
 if ! non_empty_file /etc/ssl/certs/ssl-cert-snakeoil.pem || ! non_empty_file /etc/ssl/private/ssl-cert-snakeoil.key; then
