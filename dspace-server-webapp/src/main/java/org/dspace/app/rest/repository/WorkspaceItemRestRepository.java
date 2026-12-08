@@ -475,12 +475,28 @@ public class WorkspaceItemRestRepository extends DSpaceRestRepository<WorkspaceI
 
         List<String> allowedDirs = Arrays.stream(configurationService.getArrayProperty(
                         "upload.big.file.allowed.dirs", new String[] {System.getProperty("java.io.tmpdir")}))
-                .filter(dir -> StringUtils.isNotBlank(dir) && new File(dir).isDirectory())
+                .filter(dir -> {
+                    boolean usable = StringUtils.isNotBlank(dir) && new File(dir).isDirectory();
+                    if (!usable) {
+                        log.warn("upload.big.file.allowed.dirs entry '{}' is not an existing directory", dir);
+                    }
+                    return usable;
+                })
                 .collect(Collectors.toList());
-        Path path = SecureFileAccess.validatePathForRead(fileName, allowedDirs, "upload a file from the server");
-        // A named pipe or a device would block the request or never end
-        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("Not a regular file: " + fileName);
+        if (allowedDirs.isEmpty()) {
+            log.error("upload.big.file.allowed.dirs has no existing directory, uploads from the server are refused");
+        }
+        Path path;
+        try {
+            path = SecureFileAccess.validatePathForRead(fileName, allowedDirs, "upload a file from the server");
+            // A named pipe or a device would block the request or never end
+            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("Not a regular file: " + fileName);
+            }
+        } catch (IOException e) {
+            // One answer for a missing file and a refused one, so the field cannot tell which server paths exist
+            log.warn("Refused to upload the file {} from the server: {}", fileName, e.getMessage());
+            throw new IOException("Not a regular file in upload.big.file.allowed.dirs: " + fileName);
         }
         boolean shouldDeleteFile = configurationService.getBooleanProperty("delete.big.file.after.upload", false);
         if (shouldDeleteFile) {
@@ -493,19 +509,31 @@ public class WorkspaceItemRestRepository extends DSpaceRestRepository<WorkspaceI
         BigMultipartFile multipartFile = new BigMultipartFile(name, name, mimeType,
                 Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS));
 
-        upload(request, "wokspaceitems", "submission", id, multipartFile);
+        List<ErrorRest> errors = submissionService.uploadFileToInprogressSubmission(context, request,
+                findOne(context, id), witem, multipartFile);
+        if (!errors.isEmpty()) {
+            // The field and the file stay, so the admin can fix the cause and save again
+            throw new IOException("The file was not stored: " + errors.get(0).getMessage());
+        }
 
         wis.update(context, witem);
 
         // remove metadata from the item, because that file was uploading after every save
         itemService.clearMetadata(context, witem.getItem(), "local", "bitstream", "redirectToURL", Item.ANY);
+        // The file is deleted only after its bitstream and the cleared field are stored
+        context.commit();
 
         // delete file
         if (shouldDeleteFile) {
-            // The upload can take long, so check the directory again right before the delete
-            validateDeletePath(fileName, allowedDirs);
-            // Unlike FileUtils.forceDelete, this never deletes a directory with its content
-            Files.delete(Path.of(fileName));
+            try {
+                // The upload can take long, so check the directory again right before the delete
+                validateDeletePath(fileName, allowedDirs);
+                // Unlike FileUtils.forceDelete, this never deletes a directory with its content
+                Files.delete(Path.of(fileName));
+            } catch (IOException e) {
+                // The bitstream is stored, so a failed delete only leaves the file behind
+                log.warn("The file {} was uploaded from the server but not deleted: {}", fileName, e.getMessage());
+            }
         }
     }
 

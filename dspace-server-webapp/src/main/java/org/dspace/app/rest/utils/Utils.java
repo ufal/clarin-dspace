@@ -26,6 +26,7 @@ import java.io.Serializable;
 import java.io.UnsupportedEncodingException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.net.IDN;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.net.URLDecoder;
@@ -41,6 +42,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -125,6 +127,12 @@ import org.springframework.web.multipart.MultipartFile;
  */
 @Component
 public class Utils {
+
+    /**
+     * An absolute http(s) URL with no user info and no backslash in the host part.
+     */
+    private static final Pattern PLAIN_HTTP_URL =
+            Pattern.compile("(?i)https?://[^/?#@\\\\]+([/?#].*)?", Pattern.DOTALL);
 
     private static final Logger log = LogManager.getLogger(Utils.class);
 
@@ -1134,6 +1142,46 @@ public class Utils {
 
         } catch (NoSuchAlgorithmException | KeyManagementException e) {
             throw new RuntimeException("Error disabling SSL certificate validation", e);
+        }
+    }
+
+    /**
+     * Check a URL that a login endpoint redirects to after the login. It must be an absolute http(s) URL and its
+     * host must be the host of dspace.server.url or of one of the rest.cors.allowed-origins.
+     * User info and a backslash are rejected in the host part, because java.net.URL and the browsers read a
+     * different host from such URLs, e.g. http://evil.org\@trusted.org/ goes to evil.org in a browser.
+     *
+     * @param redirectUrl the redirect URL from the request
+     * @param configurationService the DSpace configuration service
+     * @return true if the user can be redirected to this URL
+     */
+    public static boolean isTrustedRedirectUrl(String redirectUrl, ConfigurationService configurationService) {
+        if (redirectUrl == null || !PLAIN_HTTP_URL.matcher(redirectUrl).matches()) {
+            return false;
+        }
+        String redirectHostName = getAsciiHostName(redirectUrl);
+        if (redirectHostName == null) {
+            return false;
+        }
+        List<String> trustedUrls = new ArrayList<>();
+        trustedUrls.add(configurationService.getProperty("dspace.server.url"));
+        trustedUrls.addAll(Arrays.asList(configurationService.getArrayProperty("rest.cors.allowed-origins")));
+        return trustedUrls.stream().map(Utils::getAsciiHostName).anyMatch(redirectHostName::equals);
+    }
+
+    /**
+     * The host name of the URL in its lower case ASCII (punycode) form, or null. An ignore-case compare of
+     * Unicode host names takes the dotless and the dotted i for i, while a browser goes to a different host.
+     */
+    private static String getAsciiHostName(String url) {
+        String hostName = org.dspace.core.Utils.getHostName(url);
+        if (hostName == null) {
+            return null;
+        }
+        try {
+            return IDN.toASCII(hostName).toLowerCase(Locale.ROOT);
+        } catch (IllegalArgumentException e) {
+            return null;
         }
     }
 

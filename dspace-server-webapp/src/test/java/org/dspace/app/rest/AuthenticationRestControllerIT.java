@@ -29,6 +29,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.io.InputStream;
+import java.net.URI;
 import java.text.ParseException;
 import java.util.Base64;
 import java.util.Map;
@@ -1005,6 +1006,16 @@ public class AuthenticationRestControllerIT extends AbstractControllerIntegratio
     @Test
     public void testLoginWithCredentialsInQueryStringFails() throws Exception {
         getClient().perform(post("/api/authn/login?user={user}&password={password}", eperson.getEmail(), password))
+                   .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    public void testLoginWithOneCredentialInQueryStringFails() throws Exception {
+        getClient().perform(post("/api/authn/login?password={password}", password)
+                                .param("user", eperson.getEmail()))
+                   .andExpect(status().isUnauthorized());
+        getClient().perform(post(URI.create("/api/authn/login?%75ser=" + eperson.getEmail()))
+                                .param("password", password))
                    .andExpect(status().isUnauthorized());
     }
 

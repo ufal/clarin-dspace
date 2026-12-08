@@ -8,14 +8,13 @@
 package org.dspace.app.rest;
 
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.List;
 import javax.annotation.PostConstruct;
 import javax.servlet.http.HttpServletResponse;
 
 import org.apache.commons.lang3.StringUtils;
 import org.dspace.app.rest.model.AuthnRest;
-import org.dspace.core.Utils;
+import org.dspace.app.rest.utils.Utils;
 import org.dspace.services.ConfigurationService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -56,16 +55,7 @@ public class OidcRestController {
         }
 
         // Validate that the redirectURL matches either the server or UI hostname. It *cannot* be an arbitrary URL.
-        String redirectHostName = Utils.getHostName(redirectUrl);
-        String serverHostName = Utils.getHostName(configurationService.getProperty("dspace.server.url"));
-        ArrayList<String> allowedHostNames = new ArrayList<>();
-        allowedHostNames.add(serverHostName);
-        String[] allowedUrls = configurationService.getArrayProperty("rest.cors.allowed-origins");
-        for (String url : allowedUrls) {
-            allowedHostNames.add(Utils.getHostName(url));
-        }
-
-        if (StringUtils.equalsAnyIgnoreCase(redirectHostName, allowedHostNames.toArray(new String[0]))) {
+        if (Utils.isTrustedRedirectUrl(redirectUrl, configurationService)) {
             log.debug("OIDC redirecting to " + redirectUrl);
             response.sendRedirect(redirectUrl); // lgtm [java/unvalidated-url-redirection]
         } else {

@@ -47,7 +47,7 @@ public class MatomoHelperTest {
 
     @Test
     public void parseXMLRejectsDoctype() {
-        assertNull(MatomoHelper.parseXML("<!DOCTYPE r [<!ENTITY e SYSTEM \"file:///etc/hostname\">]><r>&e;</r>"));
+        assertNull(MatomoHelper.parseXML("<!DOCTYPE r [<!ENTITY e \"x\">]><r>&e;</r>"));
         assertNotNull(MatomoHelper.parseXML("<result><row/></result>"));
     }
 }
