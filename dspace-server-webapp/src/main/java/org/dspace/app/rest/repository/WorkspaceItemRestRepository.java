@@ -11,11 +11,13 @@ import static org.dspace.app.rest.repository.ClarinLicenseRestRepository.OPERATI
 import static org.dspace.app.rest.repository.ClarinLicenseRestRepository.OPERATION_PATH_LICENSE_RESOURCE;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.net.URISyntaxException;
 import java.net.URLConnection;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -26,7 +28,6 @@ import java.util.stream.Collectors;
 import javax.servlet.http.HttpServletRequest;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
@@ -476,18 +477,21 @@ public class WorkspaceItemRestRepository extends DSpaceRestRepository<WorkspaceI
                         "upload.big.file.allowed.dirs", new String[] {System.getProperty("java.io.tmpdir")}))
                 .filter(dir -> StringUtils.isNotBlank(dir) && new File(dir).isDirectory())
                 .collect(Collectors.toList());
-        File file = SecureFileAccess.validatePathForRead(fileName, allowedDirs,
-                "upload a file from the server").toFile();
+        Path path = SecureFileAccess.validatePathForRead(fileName, allowedDirs, "upload a file from the server");
+        // A named pipe or a device would block the request or never end
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Not a regular file: " + fileName);
+        }
         boolean shouldDeleteFile = configurationService.getBooleanProperty("delete.big.file.after.upload", false);
         if (shouldDeleteFile) {
-            // The file is deleted by the submitted path, so that path must be in an allowed directory too
-            SecureFileAccess.validatePathForRead(new File(fileName).getParent(), allowedDirs,
-                    "delete a file uploaded from the server");
+            validateDeletePath(fileName, allowedDirs);
         }
         String name = new File(fileName).getName();
         String mimeType = URLConnection.guessContentTypeFromName(name);
 
-        BigMultipartFile multipartFile = new BigMultipartFile(name, name, mimeType, new FileInputStream(file));
+        // If the checked file is swapped for a symbolic link before this open, the open fails
+        BigMultipartFile multipartFile = new BigMultipartFile(name, name, mimeType,
+                Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS));
 
         upload(request, "wokspaceitems", "submission", id, multipartFile);
 
@@ -498,8 +502,19 @@ public class WorkspaceItemRestRepository extends DSpaceRestRepository<WorkspaceI
 
         // delete file
         if (shouldDeleteFile) {
-            FileUtils.forceDelete(new File(fileName));
+            // The upload can take long, so check the directory again right before the delete
+            validateDeletePath(fileName, allowedDirs);
+            // Unlike FileUtils.forceDelete, this never deletes a directory with its content
+            Files.delete(Path.of(fileName));
         }
+    }
+
+    /**
+     * The file is deleted by the submitted path, so the directory of that path must be allowed too.
+     */
+    private static void validateDeletePath(String fileName, List<String> allowedDirs) throws IOException {
+        SecureFileAccess.validatePathForRead(new File(fileName).getParent(), allowedDirs,
+                "delete a file uploaded from the server");
     }
 
     @SearchRestMethod(name = SHARE_TOKEN)

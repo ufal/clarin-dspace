@@ -22,7 +22,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
@@ -63,6 +66,7 @@ import org.dspace.event.Event;
 import org.dspace.handle.PIDConfiguration;
 import org.dspace.services.ConfigurationService;
 import org.junit.Assert;
+import org.junit.Assume;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -206,6 +210,62 @@ public class ClarinWorkspaceItemRestRepositoryIT extends AbstractControllerInteg
             assertPatchRolledBack(wItem);
         } finally {
             configurationService.setProperty("upload.big.file.allowed.dirs", null);
+        }
+    }
+
+    @Test
+    public void uploadFileFromServerRefusesNamedPipe() throws Exception {
+        String mkfifo = "/usr/bin/mkfifo";
+        Assume.assumeTrue("mkfifo is needed", new File(mkfifo).canExecute());
+        File pipe = new File(tempFolder.getRoot(), "data.txt");
+        Assert.assertEquals(0, new ProcessBuilder(mkfifo, pipe.getAbsolutePath()).start().waitFor());
+        WorkspaceItem wItem = createWorkspaceItemWithServerFile(pipe);
+        // A request that reads the pipe gets data and an end from this writer, so the test fails instead of hanging
+        Thread writer = new Thread(() -> {
+            try (OutputStream out = new FileOutputStream(pipe)) {
+                out.write("data".getBytes(StandardCharsets.UTF_8));
+            } catch (IOException e) {
+                // Nobody read the pipe
+            }
+        });
+        writer.setDaemon(true);
+        writer.start();
+        try {
+            getClient(getAuthToken(admin.getEmail(), password))
+                    .perform(patch("/api/submission/workspaceitems/" + wItem.getID())
+                            .content(getReplaceTitlePatch())
+                            .contentType(MediaType.APPLICATION_JSON_PATCH_JSON))
+                    .andExpect(status().isBadRequest());
+
+            assertPatchRolledBack(wItem);
+        } finally {
+            // Opening a pipe for read and write does not block. Keeping it open releases the writer
+            // whether it is already waiting or gets to the pipe later.
+            try (RandomAccessFile release = new RandomAccessFile(pipe, "rw")) {
+                writer.join(10000);
+            }
+        }
+    }
+
+    @Test
+    public void uploadFileFromServerDeletesTheFileWhenConfigured() throws Exception {
+        File file = tempFolder.newFile("data.txt");
+        FileUtils.writeStringToFile(file, "data", StandardCharsets.UTF_8);
+        String deleteFile = configurationService.getProperty("delete.big.file.after.upload");
+        configurationService.setProperty("delete.big.file.after.upload", true);
+        try {
+            WorkspaceItem wItem = createWorkspaceItemWithServerFile(file);
+
+            getClient(getAuthToken(admin.getEmail(), password))
+                    .perform(patch("/api/submission/workspaceitems/" + wItem.getID())
+                            .content(getReplaceTitlePatch())
+                            .contentType(MediaType.APPLICATION_JSON_PATCH_JSON))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.sections.upload.files", hasSize(1)));
+
+            Assert.assertFalse(file.exists());
+        } finally {
+            configurationService.setProperty("delete.big.file.after.upload", deleteFile);
         }
     }
 
