@@ -20,11 +20,13 @@ shib-keygen -b -o /etc/shibboleth -h "$APACHE_SERVER_NAME" -e "https://$APACHE_S
 if [ ! -e /etc/ssl/certs/ssl-cert-snakeoil.pem ] && [ ! -e /etc/ssl/private/ssl-cert-snakeoil.key ]; then
     DEBIAN_FRONTEND=noninteractive make-ssl-cert generate-default-snakeoil
 fi
-if [ ! -s /etc/shibboleth/sp-key.pem ] || [ ! -s /etc/shibboleth/sp-cert.pem ]; then
+# -f as well as -s: a mount of a missing host path appears as a directory, and -s accepts that.
+non_empty_file() { [ -f "$1" ] && [ -s "$1" ]; }
+if ! non_empty_file /etc/shibboleth/sp-key.pem || ! non_empty_file /etc/shibboleth/sp-cert.pem; then
     echo "Both sp-key.pem and sp-cert.pem must exist in /etc/shibboleth." >&2
     exit 1
 fi
-if [ ! -s /etc/ssl/certs/ssl-cert-snakeoil.pem ] || [ ! -s /etc/ssl/private/ssl-cert-snakeoil.key ]; then
+if ! non_empty_file /etc/ssl/certs/ssl-cert-snakeoil.pem || ! non_empty_file /etc/ssl/private/ssl-cert-snakeoil.key; then
     echo "Both ssl-cert-snakeoil.pem and ssl-cert-snakeoil.key must exist." >&2
     exit 1
 fi
