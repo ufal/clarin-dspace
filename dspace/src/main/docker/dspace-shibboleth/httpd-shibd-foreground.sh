@@ -15,11 +15,17 @@ set -e
 sed -i "s/\${APACHE_SERVER_NAME}/$APACHE_SERVER_NAME/g" /etc/shibboleth/shibboleth2.xml
 
 # Create the SP key pair and the Apache test certificate on the first start, so no private key is in the image.
-# Existing or mounted files are kept (-b makes shib-keygen skip them instead of failing).
+# Existing or mounted files are kept, and a half pair stops the start instead of being overwritten.
 shib-keygen -b -o /etc/shibboleth -h "$APACHE_SERVER_NAME" -e "https://$APACHE_SERVER_NAME/shibboleth"
-DEBIAN_FRONTEND=noninteractive make-ssl-cert generate-default-snakeoil
+if [ ! -e /etc/ssl/certs/ssl-cert-snakeoil.pem ] && [ ! -e /etc/ssl/private/ssl-cert-snakeoil.key ]; then
+    DEBIAN_FRONTEND=noninteractive make-ssl-cert generate-default-snakeoil
+fi
 if [ ! -s /etc/shibboleth/sp-key.pem ] || [ ! -s /etc/shibboleth/sp-cert.pem ]; then
     echo "Both sp-key.pem and sp-cert.pem must exist in /etc/shibboleth." >&2
+    exit 1
+fi
+if [ ! -s /etc/ssl/certs/ssl-cert-snakeoil.pem ] || [ ! -s /etc/ssl/private/ssl-cert-snakeoil.key ]; then
+    echo "Both ssl-cert-snakeoil.pem and ssl-cert-snakeoil.key must exist." >&2
     exit 1
 fi
 
