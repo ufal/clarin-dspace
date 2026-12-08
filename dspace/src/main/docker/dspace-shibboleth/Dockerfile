@@ -31,7 +31,8 @@ RUN apt-get update \
       && apt-get clean \
       && rm -rf /var/lib/apt/lists/* \
       && rm -rf /tmp/* \
-      && rm -f /etc/ssl/private/ssl-cert-snakeoil.key /etc/ssl/certs/ssl-cert-snakeoil.pem
+      && rm -f /etc/ssl/private/ssl-cert-snakeoil.key /etc/ssl/certs/ssl-cert-snakeoil.pem \
+      && find /etc/ssl/certs -xtype l -delete
 
 # Setup Apache configs & enable mod-shib & dspace vhost
 COPY dspace-vhost.conf /etc/apache2/sites-available/
