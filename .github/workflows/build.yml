@@ -6,10 +6,10 @@ name: Build
 # Run this Build for pushes to our main and all PRs
 on:
   schedule:
-    - cron: '0 0 * * *'
+    - cron: '0 */4 * * *'
   push:
     branches:
-      - clarin-v7
+      - dtq-dev
       - customer/*
   pull_request:
   workflow_dispatch:
