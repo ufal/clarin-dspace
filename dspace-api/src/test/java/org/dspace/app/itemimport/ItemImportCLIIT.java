@@ -7,18 +7,28 @@
  */
 package org.dspace.app.itemimport;
 
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Iterator;
 import java.util.List;
 import java.util.stream.Collectors;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import org.apache.commons.io.file.PathUtils;
 import org.dspace.AbstractIntegrationTestWithDatabase;
+import org.dspace.app.itemimport.factory.ItemImportServiceFactory;
+import org.dspace.app.itemimport.service.ItemImportService;
 import org.dspace.builder.CollectionBuilder;
 import org.dspace.builder.CommunityBuilder;
 import org.dspace.builder.EntityTypeBuilder;
@@ -257,6 +267,42 @@ public class ItemImportCLIIT extends AbstractIntegrationTestWithDatabase {
         // confirm that TEMP_DIR still exists
         File workTempDir = new File(workDir + File.separator + TEMP_DIR);
         assertTrue(workTempDir.exists());
+    }
+
+    @Test
+    public void importItemByZipSafOutsideSourceDir() throws Exception {
+        // the zip lies next to the source dir, so "-z ../saf.zip" points outside of it
+        Files.copy(getClass().getResourceAsStream("saf-bitstreams.zip"),
+                Path.of(tempDir.toString() + "/" + ZIP_NAME));
+        Path sourceDir = Files.createDirectory(Path.of(tempDir.toString() + "/source"));
+
+        String[] args = new String[] { "import", "-a", "-e", admin.getEmail(), "-c", collection.getID().toString(),
+                "-s", sourceDir.toString(), "-z", "../" + ZIP_NAME, "-m", tempDir.toString() + "/mapfile.out" };
+        Exception e = assertThrows(Exception.class, () -> perfomImportScript(args));
+        assertThat(ExceptionUtils.getRootCause(e).getMessage(), containsString("Illegal file path attempted"));
+        assertFalse(itemService.findByMetadataField(context, "dc", "title", null, publicationTitle).hasNext());
+    }
+
+    @Test
+    public void unzipRejectsEntryOutsideTargetDirAndCleansUp() throws Exception {
+        // the first entry is extracted before the bad one is reached, so the cleanup has something to remove
+        Path zipFile = tempDir.resolve("evil.zip");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(zipFile))) {
+            zip.putNextEntry(new ZipEntry("item_000/dublin_core.xml"));
+            zip.write("<dublin_core/>".getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+            zip.putNextEntry(new ZipEntry("../evil.txt"));
+            zip.write("evil".getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+        Path destinationDir = Files.createDirectory(tempDir.resolve("unzip"));
+        ItemImportService itemImportService = ItemImportServiceFactory.getInstance().getItemImportService();
+
+        IOException e = assertThrows(IOException.class,
+            () -> itemImportService.unzip(zipFile.toFile(), destinationDir.toString()));
+        assertThat(e.getMessage(), containsString("Bad zip entry: '../evil.txt'"));
+        assertFalse(Files.exists(destinationDir.resolve("evil.txt")));
+        assertFalse(Files.exists(destinationDir.resolve("evil.zip")));
     }
 
     @Test
