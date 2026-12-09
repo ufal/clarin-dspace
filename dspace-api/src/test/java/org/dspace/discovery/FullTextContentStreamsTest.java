@@ -21,6 +21,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.UUID;
 
 import org.apache.commons.io.IOUtils;
 import org.dspace.authorize.ResourcePolicy;
@@ -29,7 +30,11 @@ import org.dspace.authorize.service.ResourcePolicyService;
 import org.dspace.content.Bitstream;
 import org.dspace.content.Bundle;
 import org.dspace.content.Item;
+import org.dspace.content.clarin.ClarinLicense;
+import org.dspace.content.clarin.ClarinLicense.Confirmation;
+import org.dspace.content.clarin.ClarinLicenseResourceMapping;
 import org.dspace.content.service.BitstreamService;
+import org.dspace.content.service.clarin.ClarinLicenseResourceMappingService;
 import org.dspace.core.Constants;
 import org.dspace.eperson.Group;
 import org.dspace.eperson.service.GroupService;
@@ -106,6 +111,20 @@ public class FullTextContentStreamsTest {
     @Mock
     private Bitstream sourceBitstream;
 
+    @Mock
+    private Bitstream publicOriginalBitstream;
+
+    @Mock
+    private Bitstream otherOriginalBitstream;
+
+    @Mock
+    private ClarinLicenseResourceMappingService clarinLicenseResourceMappingService;
+
+    @Mock
+    private ClarinLicenseResourceMapping licenseMapping;
+
+    @Mock
+    private ClarinLicense license;
 
     @Before
     public void setUp() throws Exception {
@@ -138,6 +157,11 @@ public class FullTextContentStreamsTest {
             .thenReturn(Collections.singletonList(anonymousReadPolicy));
         when(authorizeService.getPoliciesActionFilter(null, textBitstream3, Constants.READ))
             .thenReturn(Collections.singletonList(anonymousReadPolicy));
+        // By default the ORIGINAL bundle holds one public file without a license: text without any ORIGINAL
+        // file is never indexed.
+        when(originalBundle.getBitstreams()).thenReturn(Arrays.asList(publicOriginalBitstream));
+        when(authorizeService.getPoliciesActionFilter(null, publicOriginalBitstream, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
 
         // By default the TEXT bundle is not restricted, so a TEXT bitstream carries its own policies.
         when(configurationService.getArrayProperty(RESTRICTED_BUNDLES_PROPERTY, Constants.DEFAULT_RESTRICTED_BUNDLES))
@@ -149,6 +173,7 @@ public class FullTextContentStreamsTest {
         streams.resourcePolicyService = resourcePolicyService;
         streams.groupService = groupService;
         streams.configurationService = configurationService;
+        streams.clarinLicenseResourceMappingService = clarinLicenseResourceMappingService;
     }
 
     @Test
@@ -455,6 +480,8 @@ public class FullTextContentStreamsTest {
         when(item.getBundles()).thenReturn(Arrays.asList(originalBundle, textBundle));
         when(originalBundle.getBitstreams()).thenReturn(Arrays.asList(sourceBitstream));
         when(textBundle.getBitstreams()).thenReturn(Arrays.asList(derivedTextBitstream));
+        givenSourceChecksum(sourceBitstream, "new");
+        givenRecordedSourceChecksum(derivedTextBitstream, "MD5:old");
 
         streams.init(item);
 
@@ -500,8 +527,11 @@ public class FullTextContentStreamsTest {
         when(originalBundle.getBitstreams()).thenReturn(Arrays.asList(sourceBitstream));
         when(textBundle.getBitstreams()).thenReturn(Arrays.asList(derivedTextBitstream));
 
-        // A public text bitstream created before TEXT was restricted, whose name matches no source file
+        // A public text bitstream created before TEXT was restricted, whose name matches no source file,
+        // so it is checked against every ORIGINAL file, here a public one
         when(authorizeService.getPoliciesActionFilter(null, derivedTextBitstream, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
+        when(authorizeService.getPoliciesActionFilter(null, sourceBitstream, Constants.READ))
             .thenReturn(Collections.singletonList(anonymousReadPolicy));
 
         streams.init(item);
@@ -509,6 +539,132 @@ public class FullTextContentStreamsTest {
         assertFalse("Public text created before TEXT was restricted must still be indexed",
                     streams.isEmpty());
         assertEquals("The name should match the text bitstream", "notes.txt", streams.getName());
+    }
+
+    @Test
+    public void testTextOfSourceWithSignInLicenseIsNotIndexed() throws Exception {
+        publicTextOfLicensedSource("doc.pdf");
+        when(licenseMapping.getLicense()).thenReturn(license);
+        for (Confirmation confirmation : Arrays.asList(Confirmation.ASK_ONLY_ONCE, Confirmation.ASK_ALWAYS)) {
+            when(license.getConfirmation()).thenReturn(confirmation);
+
+            streams.init(item);
+
+            assertTrue("Text must be excluded when the license of its source is " + confirmation,
+                       streams.isEmpty());
+        }
+    }
+
+    @Test
+    public void testTextOfSourceWithAnonymousLicenseIsIndexed() throws Exception {
+        publicTextOfLicensedSource("doc.pdf");
+        when(licenseMapping.getLicense()).thenReturn(license);
+        for (Confirmation confirmation : Arrays.asList(Confirmation.NOT_REQUIRED, Confirmation.ALLOW_ANONYMOUS)) {
+            when(license.getConfirmation()).thenReturn(confirmation);
+
+            streams.init(item);
+
+            assertEquals("Text must be indexed when the license of its source is " + confirmation,
+                         "doc.pdf.txt", streams.getName());
+        }
+    }
+
+    @Test
+    public void testTextOfRenamedSourceIsCheckedAgainstAllOriginals() throws Exception {
+        // doc.pdf was renamed after its text was extracted, so no ORIGINAL file is called doc.pdf
+        publicTextOfLicensedSource("renamed.pdf");
+        when(licenseMapping.getLicense()).thenReturn(license);
+        when(license.getConfirmation()).thenReturn(Confirmation.ASK_ALWAYS);
+
+        streams.init(item);
+
+        assertTrue("Text must be excluded when an ORIGINAL file has a sign-in license", streams.isEmpty());
+    }
+
+    @Test
+    public void testTextIsNotIndexedWhenLicenseMappingHasNoLicense() throws Exception {
+        publicTextOfLicensedSource("doc.pdf");
+
+        streams.init(item);
+
+        assertTrue("Text must be excluded when the license cannot be checked", streams.isEmpty());
+    }
+
+    @Test
+    public void testTextWithSignInLicenseOfItsOwnIsNotIndexed() throws Exception {
+        UUID textId = UUID.randomUUID();
+        when(derivedTextBitstream.getID()).thenReturn(textId);
+        when(item.getBundles()).thenReturn(Arrays.asList(originalBundle, textBundle));
+        when(textBundle.getBitstreams()).thenReturn(Arrays.asList(derivedTextBitstream));
+        when(authorizeService.getPoliciesActionFilter(null, derivedTextBitstream, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
+        when(clarinLicenseResourceMappingService.findByBitstreamUUID(null, textId))
+            .thenReturn(Collections.singletonList(licenseMapping));
+        when(licenseMapping.getLicense()).thenReturn(license);
+        when(license.getConfirmation()).thenReturn(Confirmation.ASK_ALWAYS);
+
+        streams.init(item);
+
+        assertTrue("Text must be excluded when its own license requires sign-in", streams.isEmpty());
+    }
+
+    @Test
+    public void testTextWithoutAnyOriginalFileIsNotIndexed() throws Exception {
+        // the ORIGINAL file was deleted, its text and the copied Anonymous READ policy stayed
+        when(item.getBundles()).thenReturn(Arrays.asList(textBundle));
+        when(textBundle.getBitstreams()).thenReturn(Arrays.asList(textBitstream1));
+
+        streams.init(item);
+
+        assertTrue("Text must be excluded when no ORIGINAL file is left to check", streams.isEmpty());
+    }
+
+    @Test
+    public void testTextOfPublicSourceIsIndexedNextToRestrictedOriginal() throws Exception {
+        publicTextOfLicensedSource("doc.pdf");
+        // doc.pdf itself has no license; the other ORIGINAL file has no READ policy at all, so it is restricted
+        when(clarinLicenseResourceMappingService.findByBitstreamUUID(null, sourceBitstream.getID()))
+            .thenReturn(Collections.emptyList());
+        when(otherOriginalBitstream.getName()).thenReturn("restricted.pdf");
+        when(originalBundle.getBitstreams()).thenReturn(Arrays.asList(sourceBitstream, otherOriginalBitstream));
+
+        streams.init(item);
+
+        assertEquals("Only the matching source decides about its text", "doc.pdf.txt", streams.getName());
+    }
+
+    @Test
+    public void testTextOfRenamedSourceIsIndexedWhenAllOriginalsArePublic() throws Exception {
+        publicTextOfLicensedSource("renamed.pdf");
+        when(clarinLicenseResourceMappingService.findByBitstreamUUID(null, sourceBitstream.getID()))
+            .thenReturn(Collections.emptyList());
+        when(originalBundle.getBitstreams()).thenReturn(Arrays.asList(sourceBitstream, publicOriginalBitstream));
+
+        streams.init(item);
+
+        assertEquals("Text must be indexed when every ORIGINAL file is public", "doc.pdf.txt", streams.getName());
+    }
+
+    /**
+     * Anonymous may read the ORIGINAL file and doc.pdf.txt, and the ORIGINAL file has a license mapping.
+     */
+    private void publicTextOfLicensedSource(String sourceName) throws Exception {
+        UUID sourceId = UUID.randomUUID();
+        when(derivedTextBitstream.getName()).thenReturn("doc.pdf.txt");
+        when(sourceBitstream.getName()).thenReturn(sourceName);
+        when(sourceBitstream.getID()).thenReturn(sourceId);
+
+        when(item.getBundles()).thenReturn(Arrays.asList(originalBundle, textBundle));
+        when(originalBundle.getBitstreams()).thenReturn(Arrays.asList(sourceBitstream));
+        when(textBundle.getBitstreams()).thenReturn(Arrays.asList(derivedTextBitstream));
+
+        when(authorizeService.getPoliciesActionFilter(null, derivedTextBitstream, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
+        when(authorizeService.getPoliciesActionFilter(null, sourceBitstream, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
+
+        when(clarinLicenseResourceMappingService.findByBitstreamUUID(null, sourceId))
+            .thenReturn(Collections.singletonList(licenseMapping));
     }
 
     private void restrictTextBundle() {
@@ -526,5 +682,4 @@ public class FullTextContentStreamsTest {
         when(bitstreamService.getMetadataFirstValue(text, "dc", "relation", "isformatof", Item.ANY))
             .thenReturn(recordedChecksum);
     }
-
 }
