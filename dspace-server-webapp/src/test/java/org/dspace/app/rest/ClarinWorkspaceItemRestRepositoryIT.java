@@ -22,8 +22,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -35,6 +40,7 @@ import javax.ws.rs.core.MediaType;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.SystemUtils;
 import org.dspace.app.rest.model.patch.AddOperation;
 import org.dspace.app.rest.model.patch.Operation;
 import org.dspace.app.rest.model.patch.ReplaceOperation;
@@ -62,10 +68,12 @@ import org.dspace.event.Event;
 import org.dspace.handle.PIDConfiguration;
 import org.dspace.services.ConfigurationService;
 import org.junit.Assert;
+import org.junit.Assume;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.web.servlet.ResultActions;
 
 /**
  * Added CLARIN/DSpace modifications for WorkspaceItemRestRepositoryIT class.
@@ -79,6 +87,8 @@ public class ClarinWorkspaceItemRestRepositoryIT extends AbstractControllerInteg
             "info:eu-repo/grantAgreement/Test funding code";
     private static final String NON_EU_SPONSOR = "No EU;Test funding code;Test funding organization;Test funding name";
     private static final String EU_SPONSOR_RELATION = "info:eu-repo/grantAgreement/Test funding code";
+
+    private static final String SERVER_FILE_REFUSED = "Not a regular file in upload.big.file.allowed.dirs";
 
     @Rule
     public TemporaryFolder tempFolder = new TemporaryFolder();
@@ -185,6 +195,213 @@ public class ClarinWorkspaceItemRestRepositoryIT extends AbstractControllerInteg
                 .andExpect(status().isForbidden());
 
         assertPatchRolledBack(wItem);
+    }
+
+    @Test
+    public void uploadFileFromServerOutsideAllowedDirsIsRefused() throws Exception {
+        File file = new File(tempFolder.newFolder("outside"), "data.txt");
+        FileUtils.writeStringToFile(file, "data", StandardCharsets.UTF_8);
+        configurationService.setProperty("upload.big.file.allowed.dirs",
+                tempFolder.newFolder("allowed").getAbsolutePath());
+        try {
+            WorkspaceItem wItem = createWorkspaceItemWithServerFile(file);
+
+            getClient(getAuthToken(admin.getEmail(), password))
+                    .perform(patch("/api/submission/workspaceitems/" + wItem.getID())
+                            .content(getReplaceTitlePatch())
+                            .contentType(MediaType.APPLICATION_JSON_PATCH_JSON))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(status().reason(containsString(SERVER_FILE_REFUSED)));
+
+            assertPatchRolledBack(wItem);
+        } finally {
+            configurationService.setProperty("upload.big.file.allowed.dirs", null);
+        }
+    }
+
+    @Test
+    public void uploadFileFromServerRefusesNamedPipe() throws Exception {
+        String mkfifo = "/usr/bin/mkfifo";
+        Assume.assumeTrue("mkfifo is needed", new File(mkfifo).canExecute());
+        File pipe = new File(tempFolder.getRoot(), "data.txt");
+        Assert.assertEquals(0, new ProcessBuilder(mkfifo, pipe.getAbsolutePath()).start().waitFor());
+        WorkspaceItem wItem = createWorkspaceItemWithServerFile(pipe);
+        // A request that reads the pipe gets data and an end from this writer, so the test fails instead of hanging
+        Thread writer = new Thread(() -> {
+            try (OutputStream out = new FileOutputStream(pipe)) {
+                out.write("data".getBytes(StandardCharsets.UTF_8));
+            } catch (IOException e) {
+                // Nobody read the pipe
+            }
+        });
+        writer.setDaemon(true);
+        writer.start();
+        try {
+            getClient(getAuthToken(admin.getEmail(), password))
+                    .perform(patch("/api/submission/workspaceitems/" + wItem.getID())
+                            .content(getReplaceTitlePatch())
+                            .contentType(MediaType.APPLICATION_JSON_PATCH_JSON))
+                    .andExpect(status().isBadRequest());
+
+            assertPatchRolledBack(wItem);
+        } finally {
+            // Opening a pipe for read and write does not block. Keeping it open releases the writer
+            // whether it is already waiting or gets to the pipe later.
+            try (RandomAccessFile release = new RandomAccessFile(pipe, "rw")) {
+                writer.join(10000);
+            }
+        }
+    }
+
+    @Test
+    public void uploadFileFromServerDeletesTheFileWhenConfigured() throws Exception {
+        File file = tempFolder.newFile("data.txt");
+        FileUtils.writeStringToFile(file, "data", StandardCharsets.UTF_8);
+        String deleteFile = configurationService.getProperty("delete.big.file.after.upload");
+        configurationService.setProperty("delete.big.file.after.upload", true);
+        try {
+            WorkspaceItem wItem = createWorkspaceItemWithServerFile(file);
+
+            getClient(getAuthToken(admin.getEmail(), password))
+                    .perform(patch("/api/submission/workspaceitems/" + wItem.getID())
+                            .content(getReplaceTitlePatch())
+                            .contentType(MediaType.APPLICATION_JSON_PATCH_JSON))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.sections.upload.files", hasSize(1)));
+
+            Assert.assertFalse(file.exists());
+        } finally {
+            configurationService.setProperty("delete.big.file.after.upload", deleteFile);
+        }
+    }
+
+    @Test
+    public void uploadFileFromServerRefusesPathsOutOfAllowedDir() throws Exception {
+        File allowed = tempFolder.newFolder("allowed");
+        File outside = new File(tempFolder.newFolder("outside"), "data.txt");
+        File sibling = new File(tempFolder.newFolder("allowed2"), "data.txt");
+        FileUtils.writeStringToFile(outside, "data", StandardCharsets.UTF_8);
+        FileUtils.writeStringToFile(sibling, "data", StandardCharsets.UTF_8);
+        configurationService.setProperty("upload.big.file.allowed.dirs", allowed.getAbsolutePath());
+        try {
+            String[] refused = {
+                allowed.getAbsolutePath() + File.separator + ".." + File.separator + "outside"
+                        + File.separator + "data.txt",
+                sibling.getAbsolutePath(),
+                new File(allowed, "missing.txt").getAbsolutePath()
+            };
+            for (String path : refused) {
+                WorkspaceItem wItem = createWorkspaceItemWithServerFile(new File(path));
+                patchTitleAsAdmin(wItem)
+                        .andExpect(status().isBadRequest())
+                        .andExpect(status().reason(containsString(SERVER_FILE_REFUSED)));
+                assertPatchRolledBack(wItem);
+            }
+        } finally {
+            configurationService.setProperty("upload.big.file.allowed.dirs", null);
+        }
+    }
+
+    @Test
+    public void uploadFileFromServerRefusesSymlinkOutOfAllowedDir() throws Exception {
+        File allowed = tempFolder.newFolder("allowed");
+        File outside = new File(tempFolder.newFolder("outside"), "data.txt");
+        FileUtils.writeStringToFile(outside, "data", StandardCharsets.UTF_8);
+        File link = new File(allowed, "link.txt");
+        createSymbolicLinkOrSkip(link, outside);
+        configurationService.setProperty("upload.big.file.allowed.dirs", allowed.getAbsolutePath());
+        try {
+            WorkspaceItem wItem = createWorkspaceItemWithServerFile(link);
+            patchTitleAsAdmin(wItem)
+                    .andExpect(status().isBadRequest())
+                    .andExpect(status().reason(containsString(SERVER_FILE_REFUSED)));
+            assertPatchRolledBack(wItem);
+        } finally {
+            configurationService.setProperty("upload.big.file.allowed.dirs", null);
+        }
+    }
+
+    @Test
+    public void uploadFileFromServerDoesNotDeleteThroughSymlinkFromOutside() throws Exception {
+        File allowed = tempFolder.newFolder("allowed");
+        File file = new File(allowed, "data.txt");
+        FileUtils.writeStringToFile(file, "data", StandardCharsets.UTF_8);
+        File link = new File(tempFolder.newFolder("outside"), "link.txt");
+        createSymbolicLinkOrSkip(link, file);
+        String deleteFile = configurationService.getProperty("delete.big.file.after.upload");
+        configurationService.setProperty("delete.big.file.after.upload", true);
+        configurationService.setProperty("upload.big.file.allowed.dirs", allowed.getAbsolutePath());
+        try {
+            WorkspaceItem wItem = createWorkspaceItemWithServerFile(link);
+            patchTitleAsAdmin(wItem)
+                    .andExpect(status().isBadRequest())
+                    .andExpect(status().reason(containsString("delete a file uploaded from the server")));
+            assertPatchRolledBack(wItem);
+            Assert.assertTrue(file.exists());
+            Assert.assertTrue(Files.isSymbolicLink(link.toPath()));
+        } finally {
+            configurationService.setProperty("upload.big.file.allowed.dirs", null);
+            configurationService.setProperty("delete.big.file.after.upload", deleteFile);
+        }
+    }
+
+    @Test
+    public void uploadFileFromServerSucceedsWhenTheDeleteFails() throws Exception {
+        File dir = tempFolder.newFolder("locked");
+        File file = new File(dir, "data.txt");
+        FileUtils.writeStringToFile(file, "data", StandardCharsets.UTF_8);
+        WorkspaceItem wItem = createWorkspaceItemWithServerFile(file);
+        String deleteFile = configurationService.getProperty("delete.big.file.after.upload");
+        configurationService.setProperty("delete.big.file.after.upload", true);
+        // Windows does not delete an open file, other systems do not delete a file from a read-only directory
+        RandomAccessFile openFile = SystemUtils.IS_OS_WINDOWS ? new RandomAccessFile(file, "r") : null;
+        try {
+            if (openFile == null) {
+                Assume.assumeTrue("The directory cannot be made read-only",
+                        dir.setWritable(false) && !Files.isWritable(dir.toPath()));
+            }
+            patchTitleAsAdmin(wItem)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.sections.upload.files", hasSize(1)));
+            // The field is cleared, so the next save does not upload the file again
+            patchTitleAsAdmin(wItem)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.sections.upload.files", hasSize(1)));
+            Assert.assertTrue(file.exists());
+        } finally {
+            if (openFile != null) {
+                openFile.close();
+            } else {
+                dir.setWritable(true);
+            }
+            configurationService.setProperty("delete.big.file.after.upload", deleteFile);
+        }
+    }
+
+    @Test
+    public void submitterCannotSetServerFileThroughItemPatch() throws Exception {
+        File file = tempFolder.newFile("data.txt");
+        context.turnOffAuthorisationSystem();
+        parentCommunity = CommunityBuilder.createCommunity(context).withName("Parent Community").build();
+        Collection col = CollectionBuilder.createCollection(context, parentCommunity).withName("Collection").build();
+        WorkspaceItem wItem = WorkspaceItemBuilder.createWorkspaceItem(context, col)
+                .withSubmitter(eperson)
+                .withTitle("Test WorkspaceItem")
+                .build();
+        context.restoreAuthSystemState();
+
+        List<Operation> operations = new ArrayList<Operation>();
+        operations.add(new AddOperation("/metadata/local.bitstream.redirectToURL",
+                List.of(Map.of("value", file.getAbsolutePath()))));
+        getClient(getAuthToken(eperson.getEmail(), password))
+                .perform(patch("/api/core/items/" + wItem.getItem().getID())
+                        .content(getPatchContent(operations))
+                        .contentType(MediaType.APPLICATION_JSON_PATCH_JSON))
+                .andExpect(status().isForbidden());
+
+        patchTitleAsAdmin(wItem)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.sections.upload.files", hasSize(0)));
     }
 
     @Test
@@ -1357,6 +1574,21 @@ public class ClarinWorkspaceItemRestRepositoryIT extends AbstractControllerInteg
                 .build();
         context.restoreAuthSystemState();
         return wItem;
+    }
+
+    private ResultActions patchTitleAsAdmin(WorkspaceItem wItem) throws Exception {
+        return getClient(getAuthToken(admin.getEmail(), password))
+                .perform(patch("/api/submission/workspaceitems/" + wItem.getID())
+                        .content(getReplaceTitlePatch())
+                        .contentType(MediaType.APPLICATION_JSON_PATCH_JSON));
+    }
+
+    private static void createSymbolicLinkOrSkip(File link, File target) {
+        try {
+            Files.createSymbolicLink(link.toPath(), target.toPath());
+        } catch (IOException | UnsupportedOperationException e) {
+            Assume.assumeNoException("Symbolic links are not supported here", e);
+        }
     }
 
     private String getReplaceTitlePatch() {
