@@ -26,10 +26,10 @@ import javax.annotation.Nullable;
 import com.google.common.base.Function;
 import com.google.common.collect.Iterables;
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
 import org.apache.solr.common.util.ContentStreamBase;
-import org.dspace.authorize.AuthorizeException;
 import org.dspace.authorize.ResourcePolicy;
 import org.dspace.authorize.factory.AuthorizeServiceFactory;
 import org.dspace.authorize.service.AuthorizeService;
@@ -45,6 +45,10 @@ import org.dspace.core.Context;
 import org.dspace.eperson.Group;
 import org.dspace.eperson.factory.EPersonServiceFactory;
 import org.dspace.eperson.service.GroupService;
+import org.dspace.services.ConfigurationService;
+import org.dspace.services.factory.DSpaceServicesFactory;
+import org.dspace.storage.bitstore.factory.StorageServiceFactory;
+import org.dspace.storage.bitstore.service.BitstreamStorageService;
 
 /**
  * Construct a <code>ContentStream</code> from a <code>File</code>
@@ -54,14 +58,25 @@ public class FullTextContentStreams extends ContentStreamBase {
 
     public static final String FULLTEXT_BUNDLE = "TEXT";
 
+    /**
+     * Metadata field (dc.relation.isformatof) in which the media filter records, on the text it extracts, the
+     * checksum of the source file, see {@link #getSourceChecksum(Bitstream)}.
+     */
+    public static final String SOURCE_CHECKSUM_SCHEMA = "dc";
+    public static final String SOURCE_CHECKSUM_ELEMENT = "relation";
+    public static final String SOURCE_CHECKSUM_QUALIFIER = "isformatof";
+
     protected final Context context;
     protected List<FullTextBitstream> fullTextStreams;
     protected BitstreamService bitstreamService;
+    protected BitstreamStorageService bitstreamStorageService;
     protected AuthorizeService authorizeService;
     protected ResourcePolicyService resourcePolicyService;
     protected GroupService groupService;
+    protected ConfigurationService configurationService;
     protected Group anonymousGroup;
     private boolean anonymousGroupResolved;
+    private Boolean textBundleRestricted;
 
     public FullTextContentStreams(Context context, Item parentItem) throws SQLException {
         this.context = context;
@@ -127,13 +142,32 @@ public class FullTextContentStreams extends ContentStreamBase {
      * file in the ORIGINAL bundle is checked as well. Access is denied when either the text
      * bitstream or any of its source files is not anonymously readable. On any error the text is
      * skipped (fail closed).</p>
+     *
+     * <p>A file replaced by another one with the same name keeps its old extracted text until the media filter
+     * runs again, and that text must not be attributed to the new file. So a text on which the media filter
+     * recorded the checksum of its source is only indexed when one of the source files has that checksum.</p>
+     *
+     * <p>When TEXT is on the {@code core.authorization.restricted-bundle} list, its bitstreams carry no
+     * policies at all (admin only), so only the source files decide, and such a text must record its source
+     * checksum. A TEXT bitstream that still has READ policies (created before the bundle was restricted) is
+     * checked as before.</p>
      */
     private boolean isAnonymousReadable(Item parentItem, Bitstream textBitstream) {
         try {
-            if (!hasAnonymousRead(textBitstream)) {
+            List<Bitstream> sources = findSourceBitstreams(parentItem, textBitstream);
+            String recordedChecksum = getBitstreamService().getMetadataFirstValue(textBitstream,
+                SOURCE_CHECKSUM_SCHEMA, SOURCE_CHECKSUM_ELEMENT, SOURCE_CHECKSUM_QUALIFIER, Item.ANY);
+            if (recordedChecksum != null && !isChecksumOfOneOf(recordedChecksum, sources)) {
                 return false;
             }
-            for (Bitstream source : findSourceBitstreams(parentItem, textBitstream)) {
+            if (isTextBundleRestricted() && !hasReadPolicy(textBitstream)) {
+                if (recordedChecksum == null) {
+                    return false;
+                }
+            } else if (!hasAnonymousRead(textBitstream)) {
+                return false;
+            }
+            for (Bitstream source : sources) {
                 if (!hasAnonymousRead(source)) {
                     return false;
                 }
@@ -171,6 +205,39 @@ public class FullTextContentStreams extends ContentStreamBase {
             }
         }
         return false;
+    }
+
+    private boolean hasReadPolicy(Bitstream bitstream) throws SQLException {
+        return !getAuthorizeService().getPoliciesActionFilter(context, bitstream, Constants.READ).isEmpty();
+    }
+
+    private boolean isChecksumOfOneOf(String recordedChecksum, List<Bitstream> sources) {
+        for (Bitstream source : sources) {
+            if (recordedChecksum.equals(getSourceChecksum(source))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @return the value the media filter records on a text extracted from the given source file: the source's
+     *         checksum algorithm and checksum, or null when the source has no checksum. Versioning copies both
+     *         the bitstream checksums and the bitstream metadata, so a new version keeps the link.
+     */
+    public static String getSourceChecksum(Bitstream source) {
+        if (source == null || StringUtils.isBlank(source.getChecksum())) {
+            return null;
+        }
+        return source.getChecksumAlgorithm() + ":" + source.getChecksum();
+    }
+
+    private boolean isTextBundleRestricted() {
+        if (textBundleRestricted == null) {
+            textBundleRestricted = ArrayUtils.contains(getConfigurationService().getArrayProperty(
+                "core.authorization.restricted-bundle", Constants.DEFAULT_RESTRICTED_BUNDLES), FULLTEXT_BUNDLE);
+        }
+        return textBundleRestricted;
     }
 
     /**
@@ -269,6 +336,13 @@ public class FullTextContentStreams extends ContentStreamBase {
         return bitstreamService;
     }
 
+    private BitstreamStorageService getBitstreamStorageService() {
+        if (bitstreamStorageService == null) {
+            bitstreamStorageService = StorageServiceFactory.getInstance().getBitstreamStorageService();
+        }
+        return bitstreamStorageService;
+    }
+
     private AuthorizeService getAuthorizeService() {
         if (authorizeService == null) {
             authorizeService = AuthorizeServiceFactory.getInstance().getAuthorizeService();
@@ -288,6 +362,13 @@ public class FullTextContentStreams extends ContentStreamBase {
             groupService = EPersonServiceFactory.getInstance().getGroupService();
         }
         return groupService;
+    }
+
+    private ConfigurationService getConfigurationService() {
+        if (configurationService == null) {
+            configurationService = DSpaceServicesFactory.getInstance().getConfigurationService();
+        }
+        return configurationService;
     }
 
     private class FullTextBitstream {
@@ -312,8 +393,11 @@ public class FullTextContentStreams extends ContentStreamBase {
             return bitstream != null ? bitstream.getSizeBytes() : -1;
         }
 
-        public InputStream getInputStream() throws SQLException, IOException, AuthorizeException {
-            return getBitstreamService().retrieve(context, bitstream);
+        public InputStream getInputStream() throws SQLException, IOException {
+            // Read access was already decided when the stream was selected. Reading through BitstreamService
+            // would check READ again for the user whose change triggered the reindex, who usually cannot read
+            // the admin-only text of a restricted TEXT bundle.
+            return getBitstreamStorageService().retrieve(context, bitstream);
         }
 
         public String getItemHandle() {
