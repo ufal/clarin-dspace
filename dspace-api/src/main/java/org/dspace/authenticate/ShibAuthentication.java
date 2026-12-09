@@ -80,6 +80,12 @@ public class ShibAuthentication implements AuthenticationMethod {
     private static final Logger log = LogManager.getLogger(ShibAuthentication.class);
 
     /**
+     * The only request path on which Shibboleth values are read from HTTP headers. This path is handled by the
+     * Shibboleth SP; on other paths only request attributes (e.g. AJP) are used.
+     */
+    public static final String SHIBBOLETH_LOGIN_PATH = "/api/authn/shibboleth";
+
+    /**
      * Additional metadata mappings
      **/
     protected Map<String, String> metadataHeaderMap = null;
@@ -505,7 +511,7 @@ public class ShibAuthentication implements AuthenticationMethod {
             // Determine the server return URL, where shib will send the user after authenticating.
             // We need it to trigger DSpace's ShibbolethLoginFilter so we will extract the user's information,
             // locally authenticate them & then redirect back to the UI.
-            String returnURL = configurationService.getProperty("dspace.server.url") + "/api/authn/shibboleth"
+            String returnURL = configurationService.getProperty("dspace.server.url") + SHIBBOLETH_LOGIN_PATH
                     + ((redirectUrl != null) ? "?redirectUrl=" + redirectUrl : "");
 
             try {
@@ -1116,6 +1122,16 @@ public class ShibAuthentication implements AuthenticationMethod {
 
 
     /**
+     * Whether the request targets {@value #SHIBBOLETH_LOGIN_PATH}, the only path on which HTTP headers are read.
+     * Compares the request URI as received, without decoding it, so a percent-encoded variant of the path or one
+     * with a trailing slash does not qualify. The context path is not normalized either (e.g. "/server;x"), so
+     * the proxy in front of DSpace must pass only the exact login path through mod_shib.
+     */
+    private static boolean isShibbolethLoginRequest(HttpServletRequest request) {
+        return (request.getContextPath() + SHIBBOLETH_LOGIN_PATH).equals(request.getRequestURI());
+    }
+
+    /**
      * Find a particular Shibboleth header value and return the all values.
      * The header name uses a bit of fuzzy logic, so it will first try case
      * sensitive, then it will try lowercase, and finally it will try uppercase.
@@ -1142,6 +1158,10 @@ public class ShibAuthentication implements AuthenticationMethod {
         }
 
         // Second try to get the value from the header
+        if (StringUtils.isEmpty(value) && !isShibbolethLoginRequest(request)) {
+            log.debug("Ignoring header '{}' on {}: not the Shibboleth login endpoint.", name, request.getRequestURI());
+            return null;
+        }
         if (StringUtils.isEmpty(value)) {
             value = request.getHeader(name);
         }
