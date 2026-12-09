@@ -32,6 +32,7 @@ import javax.xml.parsers.ParserConfigurationException;
 import javax.xml.xpath.XPathExpressionException;
 
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.dspace.authorize.AuthorizeException;
@@ -64,6 +65,10 @@ import org.dspace.core.service.PluginService;
 import org.dspace.handle.factory.HandleServiceFactory;
 import org.dspace.handle.service.HandleService;
 import org.dspace.harvest.factory.HarvestServiceFactory;
+import org.dspace.harvest.ore.HarvestPolicyAware;
+import org.dspace.harvest.ore.OreEgressPolicy;
+import org.dspace.harvest.ore.OreResourceRejectedException;
+import org.dspace.harvest.ore.RejectionReason;
 import org.dspace.harvest.service.HarvestedCollectionService;
 import org.dspace.harvest.service.HarvestedItemService;
 import org.dspace.services.ConfigurationService;
@@ -120,6 +125,18 @@ public class OAIHarvester {
     //  The collection this harvester instance is dealing with
     Collection targetCollection;
     HarvestedCollection harvestRow;
+
+    // Number of records dropped because the ORE egress policy refused one of their files
+    private int rejectedRecords;
+
+    // Number of records dropped because one of their files could not be downloaded at all
+    private int failedRecords;
+
+    // Number of records dropped because one of their files could not be downloaded for now
+    private int postponedRecords;
+
+    // OAI identifiers of the dropped records, for the summary at the end of the run
+    private final List<String> skippedRecordIds = new ArrayList<>();
 
     // our context
     Context ourContext;
@@ -454,12 +471,55 @@ public class OAIHarvester {
         Date finishTime = new Date();
         long timeTaken = finishTime.getTime() - startTime.getTime();
         harvestRow.setHarvestStartTime(startTime);
-        harvestRow.setHarvestMessage("Harvest from " + oaiSource + " successful");
-        harvestRow.setHarvestStatus(HarvestedCollection.STATUS_READY);
-        harvestRow.setLastHarvested(startTime);
+        int skippedRecords = rejectedRecords + failedRecords + postponedRecords;
+        if (skippedRecords > 0) {
+            // deliberately generic: the rejected URLs and the addresses they resolved to belong in the log only
+            StringBuilder message = new StringBuilder("Harvest from ").append(oaiSource)
+                .append(" completed, but ").append(skippedRecords).append(" record(s) were skipped");
+            if (rejectedRecords > 0) {
+                message.append("; ").append(rejectedRecords)
+                       .append(" because a linked file was not allowed to be downloaded");
+            }
+            if (failedRecords > 0) {
+                message.append("; ").append(failedRecords)
+                       .append(" because a linked file could not be downloaded");
+            }
+            if (postponedRecords > 0) {
+                message.append("; ").append(postponedRecords)
+                       .append(" because a linked file was temporarily unavailable");
+            }
+            message.append(". The log names them and the reasons.");
+            if (postponedRecords > 0) {
+                // lastHarvested stays where it was, or these records would fall out of the next incremental window
+                // for good. The scheduler picks OAI_ERROR up again whenever lastHarvested is older than the harvest
+                // frequency, which held back it always is, so the collection waits for a run started by hand instead.
+                message.append(" Automatic harvesting of this collection is paused so that they are not lost. ")
+                       .append("Once the files are reachable, run the harvest again (not a re-import): it continues ")
+                       .append("from the last complete run and deletes nothing");
+                harvestRow.setHarvestStatus(HarvestedCollection.STATUS_UNKNOWN_ERROR);
+            } else {
+                // a permanent refusal would fail the same way on every run, so the harvest moves past it; a
+                // re-import is the only retry, and it runs purgeCollection first, so the message has to say so
+                message.append(" A skipped record is harvested again only when the source changes it. To retry ")
+                       .append("now, fix the cause first, then re-import the collection: a re-import deletes all ")
+                       .append("of its items and harvests them again");
+                harvestRow.setHarvestStatus(HarvestedCollection.STATUS_OAI_ERROR);
+                harvestRow.setLastHarvested(startTime);
+            }
+            harvestRow.setHarvestMessage(message.toString());
+            log.warn("Records skipped while harvesting collection {} from {}: {}", targetCollection.getID(),
+                     oaiSource, String.join(", ", skippedRecordIds));
+            // a permanent skip too: the next run overwrites this message, so only the log and this alert remain
+            alertAdmin(harvestRow.getHarvestStatus(), new HarvestingException(message.toString()));
+        } else {
+            harvestRow.setHarvestMessage("Harvest from " + oaiSource + " successful");
+            harvestRow.setHarvestStatus(HarvestedCollection.STATUS_READY);
+            harvestRow.setLastHarvested(startTime);
+        }
         log.info(
-            "Harvest from " + oaiSource + " successful. The process took " + timeTaken + " milliseconds. Harvested "
-                + currentRecord + " items.");
+            "Harvest from " + oaiSource + (skippedRecords > 0
+                ? " completed with " + skippedRecords + " skipped record(s)." : " successful.")
+                + " The process took " + timeTaken + " milliseconds. Harvested " + currentRecord + " items.");
         harvestedCollectionService.update(ourContext, harvestRow);
 
         ourContext.setMode(originalMode);
@@ -474,6 +534,65 @@ public class OAIHarvester {
         //Reload our objects in our cache
         targetCollection = ourContext.reloadEntity(targetCollection);
         harvestRow = ourContext.reloadEntity(harvestRow);
+    }
+
+    /**
+     * Drop a record whose ORE ingest was refused by the egress policy. Everything this record wrote is still
+     * uncommitted, so rolling back restores the item exactly as it was before the ingest started.
+     *
+     * @param itemOaiID the OAI identifier of the record being dropped
+     * @param ore       the rejection
+     * @throws SQLException if the rollback fails
+     */
+    protected void rejectRecord(String itemOaiID, OreResourceRejectedException ore) throws SQLException {
+        // a remote server that would not serve the file is a transport problem, not a policy decision, and the
+        // administrator has to be told which of the two it was; a temporary failure also holds lastHarvested back
+        if (ore.getReason().isTemporary()) {
+            postponedRecords++;
+        } else if (ore.getReason() == RejectionReason.FETCH_FAILED) {
+            failedRecords++;
+        } else {
+            rejectedRecords++;
+        }
+        skippedRecordIds.add(itemOaiID);
+        // the message carries the reason, the redacted URL and the detail, such as the HTTP status
+        log.warn("Skipping record {} for collection {} harvested from {}: {}", itemOaiID, targetCollection.getID(),
+                 harvestRow.getOaiSource(), ore.getMessage());
+        if (ore.getCause() != null) {
+            Throwable cause = ExceptionUtils.getRootCause(ore);
+            log.debug("Record {} was skipped after {}: {}", itemOaiID, cause.getClass().getName(), cause.getMessage());
+        }
+        ourContext.restoreAuthSystemState();
+        ourContext.rollback();
+        reloadRequiredEntities();
+    }
+
+    /**
+     * Fetch and store the files of one record through the ORE crosswalk.
+     *
+     * @param oreCrosswalk the ORE ingestion crosswalk
+     * @param item         the item the files belong to
+     * @param oreREM       the ORE resource map of the record
+     * @param itemOaiID    the OAI identifier of the record
+     * @return false if the record was dropped and rolled back because one of its files was refused or not delivered
+     */
+    private boolean ingestFiles(IngestionCrosswalk oreCrosswalk, Item item, Element oreREM, String itemOaiID)
+        throws CrosswalkException, IOException, SQLException, AuthorizeException {
+        try {
+            oreCrosswalk.ingest(ourContext, item, oreREM, true);
+            return true;
+        } catch (OreResourceRejectedException ore) {
+            rejectRecord(itemOaiID, ore);
+            return false;
+        } catch (CrosswalkException | IOException | SQLException | AuthorizeException | RuntimeException e) {
+            // any other failure, such as a full disk, stops the harvest, and runHarvest commits what is pending
+            // when it records the error: an existing item stripped of its files, or a new one that is never
+            // installed because the next run finds it and takes the update path. Roll the record back first.
+            ourContext.restoreAuthSystemState();
+            ourContext.rollback();
+            reloadRequiredEntities();
+            throw e;
+        }
     }
 
     /**
@@ -532,6 +651,10 @@ public class OAIHarvester {
         if (harvestRow.getHarvestType() > 1) {
             oreREM = getMDrecord(harvestRow.getOaiSource(), itemOaiID, OREPrefix).get(0);
             ORExwalk = (IngestionCrosswalk) pluginService.getNamedPlugin(IngestionCrosswalk.class, this.ORESerialKey);
+            if (ORExwalk instanceof HarvestPolicyAware) {
+                ((HarvestPolicyAware) ORExwalk)
+                    .setOreEgressPolicy(OreEgressPolicy.from(harvestRow, configurationService));
+            }
         }
 
         // Ignore authorization
@@ -570,7 +693,11 @@ public class OAIHarvester {
             if (harvestRow.getHarvestType() == 3) {
                 log.info("Running ORE ingest on: " + item.getHandle());
                 itemService.removeAllBundles(ourContext, item);
-                ORExwalk.ingest(ourContext, item, oreREM, true);
+                // the metadata and the bundles are already gone at this point, so a failure has to take the whole
+                // record back rather than leave the existing item stripped of its files
+                if (!ingestFiles(ORExwalk, item, oreREM, itemOaiID)) {
+                    return;
+                }
             }
         } else {
             // NOTE: did not find, so we create (presumably, there will never be a case where an item already
@@ -588,8 +715,8 @@ public class OAIHarvester {
                 MDxwalk.ingest(ourContext, item, descMD, true);
             }
 
-            if (harvestRow.getHarvestType() == 3) {
-                ORExwalk.ingest(ourContext, item, oreREM, true);
+            if (harvestRow.getHarvestType() == 3 && !ingestFiles(ORExwalk, item, oreREM, itemOaiID)) {
+                return;
             }
 
             // see if a handle can be extracted for the item
