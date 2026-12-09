@@ -66,7 +66,7 @@ env:
   # For a pull request, use the name of the base branch that the PR was created against or "latest" (for main).
   #   e.g. PR against 'main' will use "latest". a PR against 'dspace-7_x' will use 'dspace-7_x'.
   IMAGE_TAGS: |
-    type=raw,value=dspace-9_x,enable=${{ github.ref_name == 'dtq-dev-9-base-test' }}
+    type=raw,value=dspace-demo-v9,enable=${{ github.ref_name == 'dtq-dev-9-base-test' }}
     type=ref,event=branch,enable=${{ github.ref_name != 'dtq-dev-9-base-test' }}
     type=ref,event=tag
     type=raw,value=${{ github.sha }}
