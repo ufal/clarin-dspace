@@ -25,17 +25,32 @@ import javax.annotation.Nullable;
 import com.google.common.base.Function;
 import com.google.common.collect.Iterables;
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
 import org.apache.solr.common.util.ContentStreamBase;
-import org.dspace.authorize.AuthorizeException;
+import org.dspace.authorize.AuthorizationBitstreamUtils;
+import org.dspace.authorize.ResourcePolicy;
+import org.dspace.authorize.factory.AuthorizeServiceFactory;
+import org.dspace.authorize.service.AuthorizeService;
+import org.dspace.authorize.service.ResourcePolicyService;
 import org.dspace.content.Bitstream;
 import org.dspace.content.BitstreamFormat;
 import org.dspace.content.Bundle;
 import org.dspace.content.Item;
+import org.dspace.content.factory.ClarinServiceFactory;
 import org.dspace.content.factory.ContentServiceFactory;
 import org.dspace.content.service.BitstreamService;
+import org.dspace.content.service.clarin.ClarinLicenseResourceMappingService;
+import org.dspace.core.Constants;
 import org.dspace.core.Context;
+import org.dspace.eperson.Group;
+import org.dspace.eperson.factory.EPersonServiceFactory;
+import org.dspace.eperson.service.GroupService;
+import org.dspace.services.ConfigurationService;
+import org.dspace.services.factory.DSpaceServicesFactory;
+import org.dspace.storage.bitstore.factory.StorageServiceFactory;
+import org.dspace.storage.bitstore.service.BitstreamStorageService;
 
 /**
  * Construct a <code>ContentStream</code> from a <code>File</code>
@@ -45,9 +60,26 @@ public class FullTextContentStreams extends ContentStreamBase {
 
     public static final String FULLTEXT_BUNDLE = "TEXT";
 
+    /**
+     * Metadata field (dc.relation.isformatof) in which the media filter records, on the text it extracts, the
+     * checksum of the source file, see {@link #getSourceChecksum(Bitstream)}.
+     */
+    public static final String SOURCE_CHECKSUM_SCHEMA = "dc";
+    public static final String SOURCE_CHECKSUM_ELEMENT = "relation";
+    public static final String SOURCE_CHECKSUM_QUALIFIER = "isformatof";
+
     protected final Context context;
     protected List<FullTextBitstream> fullTextStreams;
     protected BitstreamService bitstreamService;
+    protected BitstreamStorageService bitstreamStorageService;
+    protected AuthorizeService authorizeService;
+    protected ResourcePolicyService resourcePolicyService;
+    protected GroupService groupService;
+    protected ConfigurationService configurationService;
+    protected ClarinLicenseResourceMappingService clarinLicenseResourceMappingService;
+    protected Group anonymousGroup;
+    private boolean anonymousGroupResolved;
+    private Boolean textBundleRestricted;
 
     public FullTextContentStreams(Context context, Item parentItem) throws SQLException {
         this.context = context;
@@ -79,19 +111,191 @@ public class FullTextContentStreams extends ContentStreamBase {
                 log.debug("Processing full-text bitstreams. Item handle: " + sourceInfo);
 
                 for (Bitstream fulltextBitstream : emptyIfNull(bitstreams)) {
+                    if (fulltextBitstream == null) {
+                        log.error("Found a NULL bitstream when processing full-text files: item handle:" + sourceInfo);
+                        continue;
+                    }
+
+                    // Only index extracted text that anonymous users may read, so the full-text
+                    // of access-restricted files is never exposed through keyword search.
+                    if (!isAnonymousReadable(parentItem, fulltextBitstream)) {
+                        log.debug("Skipping restricted full-text bitstream "
+                                + fulltextBitstream.getSequenceID() + " for item " + sourceInfo);
+                        continue;
+                    }
+
                     fullTextStreams.add(new FullTextBitstream(sourceInfo, fulltextBitstream));
 
-                    if (fulltextBitstream != null) {
-                        log.debug("Added BitStream: "
-                                + fulltextBitstream.getStoreNumber() + " "
-                                + fulltextBitstream.getSequenceID() + " "
-                                + fulltextBitstream.getName());
-                    } else {
-                        log.error("Found a NULL bitstream when processing full-text files: item handle:" + sourceInfo);
+                    log.debug("Added BitStream: "
+                            + fulltextBitstream.getStoreNumber() + " "
+                            + fulltextBitstream.getSequenceID() + " "
+                            + fulltextBitstream.getName());
+                }
+            }
+        }
+    }
+
+    /**
+     * Determine whether the extracted text of the given TEXT-bundle bitstream may be read by
+     * anonymous users. The text is only indexed when anonymous READ access exists, so the
+     * full-text of restricted files never becomes searchable.
+     *
+     * <p>The extracted-text bitstream normally receives a copy of its source file's policies, but
+     * that copy is not kept in sync when the source policies change later, so the matching source
+     * file in the ORIGINAL bundle is checked as well. Access is denied when either the text
+     * bitstream or any of its source files is not anonymously readable, or has a CLARIN license
+     * that anonymous users may not download. Text without any ORIGINAL file is skipped too, because
+     * the license it was published under can no longer be checked. On any error the text is skipped
+     * (fail closed).</p>
+     *
+     * <p>A file replaced by another one with the same name keeps its old extracted text until the media filter
+     * runs again, and that text must not be attributed to the new file. So a text on which the media filter
+     * recorded the checksum of its source is only indexed when one of the source files has that checksum.</p>
+     *
+     * <p>When TEXT is on the {@code core.authorization.restricted-bundle} list, its bitstreams carry no
+     * policies at all (admin only), so only the source files decide, and such a text must record its source
+     * checksum. A TEXT bitstream that still has READ policies (created before the bundle was restricted) is
+     * checked as before.</p>
+     */
+    private boolean isAnonymousReadable(Item parentItem, Bitstream textBitstream) {
+        try {
+            List<Bitstream> sources = findSourceBitstreams(parentItem, textBitstream);
+            if (sources.isEmpty()) {
+                return false;
+            }
+            String recordedChecksum = getBitstreamService().getMetadataFirstValue(textBitstream,
+                SOURCE_CHECKSUM_SCHEMA, SOURCE_CHECKSUM_ELEMENT, SOURCE_CHECKSUM_QUALIFIER, Item.ANY);
+            if (recordedChecksum != null && !isChecksumOfOneOf(recordedChecksum, sources)) {
+                return false;
+            }
+            if (isTextBundleRestricted() && !hasReadPolicy(textBitstream)) {
+                if (recordedChecksum == null) {
+                    return false;
+                }
+            } else if (!anonymousCanDownload(textBitstream)) {
+                return false;
+            }
+            for (Bitstream source : sources) {
+                if (!anonymousCanDownload(source)) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (SQLException | RuntimeException e) {
+            log.error("Unable to check read access for full-text bitstream of item "
+                    + sourceInfo + ": " + e.getMessage(), e);
+            return false;
+        }
+    }
+
+    /**
+     * @return true if Anonymous may read the bitstream and its CLARIN license, if any, lets anonymous
+     *         users download it (confirmation NOT_REQUIRED or ALLOW_ANONYMOUS).
+     */
+    private boolean anonymousCanDownload(Bitstream bitstream) throws SQLException {
+        return hasAnonymousRead(bitstream) && AuthorizationBitstreamUtils.licenseAllowsAnonymous(
+            getClarinLicenseResourceMappingService().findByBitstreamUUID(context, bitstream.getID()));
+    }
+
+    /**
+     * @return true if the Anonymous group has a date-valid READ policy on the given bitstream, either
+     *         directly or through a group that contains Anonymous (a READ policy on such a group also
+     *         grants anonymous access).
+     */
+    private boolean hasAnonymousRead(Bitstream bitstream) throws SQLException {
+        Group anonymous = getAnonymousGroup();
+        if (anonymous == null) {
+            return false;
+        }
+        List<ResourcePolicy> policies =
+            getAuthorizeService().getPoliciesActionFilter(context, bitstream, Constants.READ);
+        for (ResourcePolicy policy : policies) {
+            Group policyGroup = policy.getGroup();
+            if (policyGroup == null || !getResourcePolicyService().isDateValid(policy)) {
+                continue;
+            }
+            // a policy on Anonymous, or on any group that (transitively) contains Anonymous, is readable
+            // by anonymous users
+            if (anonymous.equals(policyGroup)
+                    || getGroupService().isParentOf(context, policyGroup, anonymous)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean hasReadPolicy(Bitstream bitstream) throws SQLException {
+        return !getAuthorizeService().getPoliciesActionFilter(context, bitstream, Constants.READ).isEmpty();
+    }
+
+    private boolean isChecksumOfOneOf(String recordedChecksum, List<Bitstream> sources) {
+        for (Bitstream source : sources) {
+            if (recordedChecksum.equals(getSourceChecksum(source))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @return the value the media filter records on a text extracted from the given source file: the source's
+     *         checksum algorithm and checksum, or null when the source has no checksum. Versioning copies both
+     *         the bitstream checksums and the bitstream metadata, so a new version keeps the link.
+     */
+    public static String getSourceChecksum(Bitstream source) {
+        if (source == null || StringUtils.isBlank(source.getChecksum())) {
+            return null;
+        }
+        return source.getChecksumAlgorithm() + ":" + source.getChecksum();
+    }
+
+    private boolean isTextBundleRestricted() {
+        if (textBundleRestricted == null) {
+            textBundleRestricted = ArrayUtils.contains(getConfigurationService().getArrayProperty(
+                "core.authorization.restricted-bundle", Constants.DEFAULT_RESTRICTED_BUNDLES), FULLTEXT_BUNDLE);
+        }
+        return textBundleRestricted;
+    }
+
+    /**
+     * Resolve the Anonymous group once and reuse it, to avoid a repeated lookup for every
+     * bitstream processed during a (re)index.
+     */
+    private Group getAnonymousGroup() throws SQLException {
+        if (!anonymousGroupResolved) {
+            anonymousGroup = getGroupService().findByName(context, Group.ANONYMOUS);
+            anonymousGroupResolved = true;
+        }
+        return anonymousGroup;
+    }
+
+    /**
+     * Find the source files in the ORIGINAL bundle that produced the given extracted-text
+     * bitstream. The text-extraction filter names its output after the source file with a ".txt"
+     * suffix. When no ORIGINAL file has that name (the source was renamed, or the text was added
+     * by hand), all ORIGINAL files are returned, so the text is checked against each of them.
+     */
+    private List<Bitstream> findSourceBitstreams(Item parentItem, Bitstream textBitstream) {
+        String textName = textBitstream.getName();
+        String sourceName = textName != null && textName.endsWith(".txt")
+            ? textName.substring(0, textName.length() - ".txt".length()) : null;
+
+        List<Bitstream> originals = new ArrayList<>();
+        List<Bitstream> sources = new ArrayList<>();
+        for (Bundle bundle : emptyIfNull(parentItem.getBundles())) {
+            if (StringUtils.equals(Constants.CONTENT_BUNDLE_NAME, bundle.getName())) {
+                for (Bitstream bitstream : emptyIfNull(bundle.getBitstreams())) {
+                    if (bitstream == null) {
+                        continue;
+                    }
+                    originals.add(bitstream);
+                    if (sourceName != null && sourceName.equals(bitstream.getName())) {
+                        sources.add(bitstream);
                     }
                 }
             }
         }
+        return sources.isEmpty() ? originals : sources;
     }
 
     @Override
@@ -153,6 +357,49 @@ public class FullTextContentStreams extends ContentStreamBase {
         return bitstreamService;
     }
 
+    private BitstreamStorageService getBitstreamStorageService() {
+        if (bitstreamStorageService == null) {
+            bitstreamStorageService = StorageServiceFactory.getInstance().getBitstreamStorageService();
+        }
+        return bitstreamStorageService;
+    }
+
+    private AuthorizeService getAuthorizeService() {
+        if (authorizeService == null) {
+            authorizeService = AuthorizeServiceFactory.getInstance().getAuthorizeService();
+        }
+        return authorizeService;
+    }
+
+    private ResourcePolicyService getResourcePolicyService() {
+        if (resourcePolicyService == null) {
+            resourcePolicyService = AuthorizeServiceFactory.getInstance().getResourcePolicyService();
+        }
+        return resourcePolicyService;
+    }
+
+    private GroupService getGroupService() {
+        if (groupService == null) {
+            groupService = EPersonServiceFactory.getInstance().getGroupService();
+        }
+        return groupService;
+    }
+
+    private ConfigurationService getConfigurationService() {
+        if (configurationService == null) {
+            configurationService = DSpaceServicesFactory.getInstance().getConfigurationService();
+        }
+        return configurationService;
+    }
+
+    private ClarinLicenseResourceMappingService getClarinLicenseResourceMappingService() {
+        if (clarinLicenseResourceMappingService == null) {
+            clarinLicenseResourceMappingService =
+                ClarinServiceFactory.getInstance().getClarinLicenseResourceMappingService();
+        }
+        return clarinLicenseResourceMappingService;
+    }
+
     private class FullTextBitstream {
         private final String itemHandle;
         private final Bitstream bitstream;
@@ -175,8 +422,11 @@ public class FullTextContentStreams extends ContentStreamBase {
             return bitstream != null ? bitstream.getSizeBytes() : -1;
         }
 
-        public InputStream getInputStream() throws SQLException, IOException, AuthorizeException {
-            return getBitstreamService().retrieve(context, bitstream);
+        public InputStream getInputStream() throws SQLException, IOException {
+            // Read access was already decided when the stream was selected. Reading through BitstreamService
+            // would check READ again for the user whose change triggered the reindex, who usually cannot read
+            // the admin-only text of a restricted TEXT bundle.
+            return getBitstreamStorageService().retrieve(context, bitstream);
         }
 
         public String getItemHandle() {

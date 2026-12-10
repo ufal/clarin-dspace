@@ -134,4 +134,30 @@ public class ShibAuthenticationTest extends AbstractUnitTest {
             any()
         );
     }
+
+    /**
+     * HTTP headers are only read on the exact Shibboleth login path; request attributes on every path.
+     */
+    @Test
+    public void testHeadersAreOnlyReadOnTheShibbolethLoginPath() {
+        assertEquals("user@example.com", findMailHeader("/server", "/server/api/authn/shibboleth"));
+        assertEquals("user@example.com", findMailHeader("", "/api/authn/shibboleth"));
+        assertNull(findMailHeader("/server", "/server/api/authn/shibboleth/"));
+        assertNull(findMailHeader("/server", "/server/api/authn/%73hibboleth"));
+        assertNull(findMailHeader("/server", "/server/api/authn//shibboleth"));
+        assertNull(findMailHeader("/server", "/api/authn/shibboleth"));
+        assertNull(findMailHeader("/server", "/server/api/authn/login"));
+
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getAttribute("SHIB-MAIL")).thenReturn("user@example.com");
+        assertEquals("user@example.com", shibAuthentication.findAttribute(request, "SHIB-MAIL"));
+    }
+
+    private String findMailHeader(String contextPath, String requestUri) {
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getContextPath()).thenReturn(contextPath);
+        when(request.getRequestURI()).thenReturn(requestUri);
+        when(request.getHeader("SHIB-MAIL")).thenReturn("user@example.com");
+        return shibAuthentication.findAttribute(request, "SHIB-MAIL");
+    }
 }

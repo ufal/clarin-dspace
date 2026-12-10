@@ -506,6 +506,30 @@ public class OrcidLoginFilterIT extends AbstractControllerIntegrationTest {
 
     }
 
+    @Test
+    public void testRedirectToUrlWithUserInfoIsRejected() throws Exception {
+
+        context.turnOffAuthorisationSystem();
+
+        EPersonBuilder.createEPerson(context)
+            .withEmail("test@email.it")
+            .withNetId(ORCID)
+            .withNameInMetadata("Test", "User")
+            .withCanLogin(true)
+            .build();
+
+        context.restoreAuthSystemState();
+
+        when(orcidClientMock.getAccessToken(CODE)).thenReturn(buildOrcidTokenResponse(ORCID, ACCESS_TOKEN));
+
+        // java.net.URL reads the host localhost here, a browser goes to dspace.org
+        getClient().perform(get("/api/" + AuthnRest.CATEGORY + "/orcid")
+            .param("redirectUrl", "http://dspace.org\\@localhost:4000/home")
+            .param("code", CODE))
+            .andExpect(status().isBadRequest());
+
+    }
+
     private OrcidTokenResponseDTO buildOrcidTokenResponse(String orcid, String accessToken) {
         OrcidTokenResponseDTO token = new OrcidTokenResponseDTO();
         token.setAccessToken(accessToken);

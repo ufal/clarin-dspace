@@ -27,7 +27,6 @@ import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
 import javax.xml.parsers.DocumentBuilder;
-import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
 import javax.xml.xpath.XPath;
 import javax.xml.xpath.XPathConstants;
@@ -41,6 +40,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.tools.ant.filters.StringInputStream;
+import org.dspace.app.util.XMLUtils;
 import org.dspace.services.ConfigurationService;
 import org.dspace.services.factory.DSpaceServicesFactory;
 import org.w3c.dom.Document;
@@ -500,12 +500,11 @@ public class MatomoHelper {
 
     }
 
-    private static Document parseXML(String xml) {
-        DocumentBuilderFactory builderFactory = DocumentBuilderFactory.newInstance();
+    static Document parseXML(String xml) {
         DocumentBuilder builder = null;
         Document doc = null;
         try {
-            builder = builderFactory.newDocumentBuilder();
+            builder = XMLUtils.getDocumentBuilder();
         } catch (ParserConfigurationException e) {
             log.error("Error creating DocumentBuilder", e);
         }
