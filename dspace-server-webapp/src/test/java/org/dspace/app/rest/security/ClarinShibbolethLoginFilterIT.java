@@ -481,6 +481,55 @@ public class ClarinShibbolethLoginFilterIT extends AbstractControllerIntegration
     }
 
     @Test
+    public void testRedirectToTrustedUrlWithDecodedQuery() throws Exception {
+        getClient().perform(get("/api/authn/shibboleth")
+                        .param("redirectUrl", "http://localhost:4000/search?query=oral history")
+                        .header("SHIB-MAIL", clarinEperson.getEmail())
+                        .header("Shib-Identity-Provider", IDP_TEST_EPERSON)
+                        .header("SHIB-NETID", NET_ID_TEST_EPERSON))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("http://localhost:4000/search?query=oral history"));
+    }
+
+    @Test
+    public void testRedirectUrlMustBeAPlainHttpUrl() throws Exception {
+        String[] rejected = {
+            "http://dspace.org\\@localhost:4000/home",
+            "http://dspace.org@localhost:4000/home",
+            "http://localhost:4000\\dspace.org/home",
+            "http://localhost:4000@dspace.org/home",
+            "//dspace.org/home",
+            "ftp://localhost:4000/home"
+        };
+        for (String redirectUrl : rejected) {
+            getClient().perform(get("/api/authn/shibboleth")
+                            .param("redirectUrl", redirectUrl)
+                            .header("SHIB-MAIL", clarinEperson.getEmail())
+                            .header("Shib-Identity-Provider", IDP_TEST_EPERSON)
+                            .header("SHIB-NETID", NET_ID_TEST_EPERSON))
+                    .andExpect(status().isBadRequest());
+        }
+    }
+
+    @Test
+    public void testRedirectUrlWithAtSignOrNonAsciiOutsideTheHostIsTrusted() throws Exception {
+        String[][] trusted = {
+            {"http://localhost:4000/search?query=a@b.org", "http://localhost:4000/search?query=a@b.org"},
+            {"HTTPS://localhost:4000/home", "HTTPS://localhost:4000/home"},
+            {"http://localhost:4000/search?query=kůň", "http://localhost:4000/search?query=k%C5%AF%C5%88"}
+        };
+        for (String[] redirect : trusted) {
+            getClient().perform(get("/api/authn/shibboleth")
+                            .param("redirectUrl", redirect[0])
+                            .header("SHIB-MAIL", clarinEperson.getEmail())
+                            .header("Shib-Identity-Provider", IDP_TEST_EPERSON)
+                            .header("SHIB-NETID", NET_ID_TEST_EPERSON))
+                    .andExpect(status().is3xxRedirection())
+                    .andExpect(redirectedUrl(redirect[1]));
+        }
+    }
+
+    @Test
     public void testISOShibHeaders() throws Exception {
         String testMail = "test@email.edu";
         String testIdp = IDP_TEST_EPERSON + "test";

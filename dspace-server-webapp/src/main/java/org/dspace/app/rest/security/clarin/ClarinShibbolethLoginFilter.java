@@ -11,7 +11,6 @@ import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
-import java.util.ArrayList;
 import java.util.Objects;
 import javax.servlet.FilterChain;
 import javax.servlet.ServletException;
@@ -24,13 +23,13 @@ import org.apache.logging.log4j.Logger;
 import org.dspace.app.rest.security.DSpaceAuthentication;
 import org.dspace.app.rest.security.RestAuthenticationService;
 import org.dspace.app.rest.security.StatelessLoginFilter;
+import org.dspace.app.rest.utils.Utils;
 import org.dspace.authenticate.clarin.ClarinShibAuthentication;
 import org.dspace.authenticate.clarin.ShibHeaders;
 import org.dspace.content.clarin.ClarinVerificationToken;
 import org.dspace.content.factory.ClarinServiceFactory;
 import org.dspace.content.service.clarin.ClarinVerificationTokenService;
 import org.dspace.core.Context;
-import org.dspace.core.Utils;
 import org.dspace.eperson.EPerson;
 import org.dspace.eperson.factory.EPersonServiceFactory;
 import org.dspace.eperson.service.EPersonService;
@@ -325,16 +324,7 @@ public class ClarinShibbolethLoginFilter extends StatelessLoginFilter {
         }
 
         // Validate that the redirectURL matches either the server or UI hostname. It *cannot* be an arbitrary URL.
-        String redirectHostName = Utils.getHostName(redirectUrl);
-        String serverHostName = Utils.getHostName(configurationService.getProperty("dspace.server.url"));
-        ArrayList<String> allowedHostNames = new ArrayList<>();
-        allowedHostNames.add(serverHostName);
-        String[] allowedUrls = configurationService.getArrayProperty("rest.cors.allowed-origins");
-        for (String url : allowedUrls) {
-            allowedHostNames.add(Utils.getHostName(url));
-        }
-
-        if (StringUtils.equalsAnyIgnoreCase(redirectHostName, allowedHostNames.toArray(new String[0]))) {
+        if (Utils.isTrustedRedirectUrl(redirectUrl, configurationService)) {
             log.debug("Shibboleth redirecting to " + redirectUrl);
             // Encode the UTF-8 characters from redirect URL to UTF-8, to ensure it's properly encoded for the browser
             String encodedRedirectUrl = org.dspace.app.rest.utils.Utils.encodeNonAsciiCharacters(redirectUrl);

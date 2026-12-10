@@ -154,6 +154,8 @@ The remainder of these instructions assume you are using ngrok (though other pro
         service shibd stop
         service shibd start
         ```
+      * Note: The SP key is created when the container is created. After `down` and `up`, upload the Metadata again
+        (a `docker restart` keeps the key), or mount a fixed `sp-key.pem` and `sp-cert.pem` into `/etc/shibboleth/`.
 
 6. At this point, if all went well, your site should work!  Try it at
    https://[subdomain].ngrok.io/server/

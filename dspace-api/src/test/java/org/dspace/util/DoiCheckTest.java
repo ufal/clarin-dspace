@@ -48,8 +48,21 @@ public class DoiCheckTest {
             "10.1594/GFZ.GEOFON.gfz2009kciu",
             "10.3866/PKU.WHXB201112303",
             "10.11467/isss2003.7.1_11",
-            "10.3972/water973.0145.db"
+            "10.3972/water973.0145.db",
+            "10.1043/0003-3219<0187:TMIAOT>2.3.CO;2",
+            "10.1043/0003-32X19<0187:TMIAOT>2.3.CO;2"
         );
+    }
+
+    /**
+     * A value that starts like a DOI but cannot be one has to be rejected promptly. Three
+     * adjacent unbounded digit runs in the pattern needed time cubic in the length of the value,
+     * where rejecting it is now linear. The bound is therefore a very wide margin and is not
+     * sensitive to a slow CI machine.
+     */
+    @Test(timeout = 5000)
+    public void rejectsLongDigitRunWithoutBacktracking() {
+        assertFalse(DoiCheck.isDoi("10.1234/1-" + "00".repeat(2000) + "!"));
     }
 
     private List<String> wrongDOIsToTest() {
@@ -58,7 +71,9 @@ public class DoiCheckTest {
             "123456789",
             "nphys1170/10.1038",
             "10.", "10",
-            "10.1038/"
+            "10.1038/",
+            "10.1043/0003-32<0187:TMIAOT>2.3.CO;2",
+            "10.1043/0003-3219<0187:TMIAOT>2x3yCO;2"
         );
     }
 

@@ -11,20 +11,23 @@ import static org.dspace.app.rest.repository.ClarinLicenseRestRepository.OPERATI
 import static org.dspace.app.rest.repository.ClarinLicenseRestRepository.OPERATION_PATH_LICENSE_RESOURCE;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.net.URISyntaxException;
 import java.net.URLConnection;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import javax.servlet.http.HttpServletRequest;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
@@ -76,6 +79,7 @@ import org.dspace.importer.external.exception.FileMultipleOccurencesException;
 import org.dspace.importer.external.metadatamapping.MetadatumDTO;
 import org.dspace.importer.external.service.ImportService;
 import org.dspace.services.ConfigurationService;
+import org.dspace.storage.secure.SecureFileAccess;
 import org.dspace.submit.factory.SubmissionServiceFactory;
 import org.dspace.submit.service.SubmissionConfigService;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -469,24 +473,76 @@ public class WorkspaceItemRestRepository extends DSpaceRestRepository<WorkspaceI
             throw new AuthorizeException("Only an administrator can upload a file from the server.");
         }
 
-        File file = new File(fileName);
-        String mimeType = URLConnection.guessContentTypeFromName(file.getName());
+        List<String> allowedDirs = Arrays.stream(configurationService.getArrayProperty(
+                        "upload.big.file.allowed.dirs", new String[] {System.getProperty("java.io.tmpdir")}))
+                .filter(dir -> {
+                    boolean usable = StringUtils.isNotBlank(dir) && new File(dir).isDirectory();
+                    if (!usable) {
+                        log.warn("upload.big.file.allowed.dirs entry '{}' is not an existing directory", dir);
+                    }
+                    return usable;
+                })
+                .collect(Collectors.toList());
+        if (allowedDirs.isEmpty()) {
+            log.error("upload.big.file.allowed.dirs has no existing directory, uploads from the server are refused");
+        }
+        Path path;
+        try {
+            path = SecureFileAccess.validatePathForRead(fileName, allowedDirs, "upload a file from the server");
+            // A named pipe or a device would block the request or never end
+            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("Not a regular file: " + fileName);
+            }
+        } catch (IOException e) {
+            // One answer for a missing file and a refused one, so the field cannot tell which server paths exist
+            log.warn("Refused to upload the file {} from the server: {}", fileName, e.getMessage());
+            throw new IOException("Not a regular file in upload.big.file.allowed.dirs: " + fileName);
+        }
+        boolean shouldDeleteFile = configurationService.getBooleanProperty("delete.big.file.after.upload", false);
+        if (shouldDeleteFile) {
+            validateDeletePath(fileName, allowedDirs);
+        }
+        String name = new File(fileName).getName();
+        String mimeType = URLConnection.guessContentTypeFromName(name);
 
-        BigMultipartFile multipartFile = new BigMultipartFile(file.getName(), file.getName(), mimeType,
-                new FileInputStream(file));
+        // If the checked file is swapped for a symbolic link before this open, the open fails
+        BigMultipartFile multipartFile = new BigMultipartFile(name, name, mimeType,
+                Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS));
 
-        upload(request, "wokspaceitems", "submission", id, multipartFile);
+        List<ErrorRest> errors = submissionService.uploadFileToInprogressSubmission(context, request,
+                findOne(context, id), witem, multipartFile);
+        if (!errors.isEmpty()) {
+            // The field and the file stay, so the admin can fix the cause and save again
+            throw new IOException("The file was not stored: " + errors.get(0).getMessage());
+        }
 
         wis.update(context, witem);
 
         // remove metadata from the item, because that file was uploading after every save
         itemService.clearMetadata(context, witem.getItem(), "local", "bitstream", "redirectToURL", Item.ANY);
+        // The file is deleted only after its bitstream and the cleared field are stored
+        context.commit();
 
         // delete file
-        boolean shouldDeleteFile = configurationService.getBooleanProperty("delete.big.file.after.upload", false);
         if (shouldDeleteFile) {
-            FileUtils.forceDelete(file);
+            try {
+                // The upload can take long, so check the directory again right before the delete
+                validateDeletePath(fileName, allowedDirs);
+                // Unlike FileUtils.forceDelete, this never deletes a directory with its content
+                Files.delete(Path.of(fileName));
+            } catch (IOException e) {
+                // The bitstream is stored, so a failed delete only leaves the file behind
+                log.warn("The file {} was uploaded from the server but not deleted: {}", fileName, e.getMessage());
+            }
         }
+    }
+
+    /**
+     * The file is deleted by the submitted path, so the directory of that path must be allowed too.
+     */
+    private static void validateDeletePath(String fileName, List<String> allowedDirs) throws IOException {
+        SecureFileAccess.validatePathForRead(new File(fileName).getParent(), allowedDirs,
+                "delete a file uploaded from the server");
     }
 
     @SearchRestMethod(name = SHARE_TOKEN)

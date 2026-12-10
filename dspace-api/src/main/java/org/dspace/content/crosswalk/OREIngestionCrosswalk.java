@@ -7,23 +7,18 @@
  */
 package org.dspace.content.crosswalk;
 
-import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.ConnectException;
-import java.net.URI;
-import java.net.URISyntaxException;
-import java.net.URL;
 import java.sql.SQLException;
 import java.text.NumberFormat;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
-import java.util.Objects;
 import java.util.Set;
 
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.logging.log4j.Logger;
 import org.dspace.authorize.AuthorizeException;
 import org.dspace.content.Bitstream;
@@ -38,6 +33,12 @@ import org.dspace.content.service.BundleService;
 import org.dspace.content.service.ItemService;
 import org.dspace.core.Constants;
 import org.dspace.core.Context;
+import org.dspace.harvest.ore.HarvestPolicyAware;
+import org.dspace.harvest.ore.OreEgressPolicy;
+import org.dspace.harvest.ore.OreResourceRejectedException;
+import org.dspace.harvest.ore.OreUrlValidator;
+import org.dspace.harvest.ore.RejectionReason;
+import org.dspace.harvest.ore.SafeResourceFetcher;
 import org.dspace.services.ConfigurationService;
 import org.dspace.services.factory.DSpaceServicesFactory;
 import org.jdom2.Attribute;
@@ -56,7 +57,7 @@ import org.jdom2.xpath.XPathFactory;
  * @author Alexey Maslov
  */
 public class OREIngestionCrosswalk
-    implements IngestionCrosswalk {
+    implements IngestionCrosswalk, HarvestPolicyAware {
     /**
      * log4j category
      */
@@ -83,6 +84,25 @@ public class OREIngestionCrosswalk
     protected BundleService bundleService = ContentServiceFactory.getInstance().getBundleService();
     protected ItemService itemService = ContentServiceFactory.getInstance().getItemService();
     protected ConfigurationService configurationService = DSpaceServicesFactory.getInstance().getConfigurationService();
+
+    private final SafeResourceFetcher resourceFetcher = new SafeResourceFetcher();
+    private OreEgressPolicy oreEgressPolicy;
+
+    @Override
+    public void setOreEgressPolicy(OreEgressPolicy policy) {
+        this.oreEgressPolicy = policy;
+    }
+
+    /**
+     * The packagers and the XSLT CLI reach this crosswalk with no harvest context, so they get the
+     * fail-closed policy rather than no policy at all.
+     */
+    private OreEgressPolicy egressPolicy() {
+        if (oreEgressPolicy == null) {
+            oreEgressPolicy = OreEgressPolicy.strictest(configurationService);
+        }
+        return oreEgressPolicy;
+    }
 
 
     @Override
@@ -133,7 +153,28 @@ public class OREIngestionCrosswalk
             XPathFactory.instance()
                         .compile("/atom:entry/atom:link[@rel='alternate']/@href",
                                  Filters.attribute(), null, ATOM_NS);
-        entryId = xpathAltHref.evaluateFirst(doc).getValue();
+        Attribute entryIdAttribute = xpathAltHref.evaluateFirst(doc);
+        entryId = entryIdAttribute == null ? null : entryIdAttribute.getValue();
+
+        // Validate every aggregated resource URL up front, before any bitstream is created, so an href the egress
+        // policy refuses outright cannot leave the files of earlier resources orphaned in the assetstore when the
+        // record is rolled back. A failed transfer, the size cap or a refused redirect hop on a later file still
+        // leaves them: the bitstore cannot remove the file of a bitstream that is never committed. The fetch
+        // below re-validates each URL and every redirect hop, so a DNS answer that changes in between is caught.
+        OreUrlValidator preValidator = new OreUrlValidator();
+        for (Element resource : aggregatedResources) {
+            String href = resource.getAttributeValue("href");
+            if (href == null) {
+                // a rejection, so that the harvester skips this one record instead of stopping the whole run
+                throw new OreResourceRejectedException(RejectionReason.MALFORMED_AUTHORITY, entryId,
+                                                       "aggregated resource without an href");
+            }
+            OreUrlValidator.Decision decision =
+                preValidator.validate(OreUrlValidator.parse(encodeForURL(href)), egressPolicy());
+            if (!decision.isAllowed()) {
+                throw new OreResourceRejectedException(decision.getReason(), href, decision.getDetail());
+            }
+        }
 
         // Next for each resource, create a bitstream
         NumberFormat nf = NumberFormat.getInstance();
@@ -153,9 +194,16 @@ public class OREIngestionCrosswalk
                              Filters.element(), null, ATOM_NS, ORE_ATOM, RDF_NS);
             desc = xpathDesc.evaluateFirst(doc);
 
-            if (desc != null && desc.getChild("type", RDF_NS).getAttributeValue("resource", RDF_NS)
-                                    .equals(DS_NS.getURI() + "DSpaceBitstream")) {
-                bundleName = desc.getChildText("description", DCTERMS_NS);
+            // the harvested document need not carry an <rdf:type resource="..."/>, so neither may be dereferenced
+            Element descType = desc == null ? null : desc.getChild("type", RDF_NS);
+            String descTypeResource = descType == null ? null : descType.getAttributeValue("resource", RDF_NS);
+
+            String describedBundle = (DS_NS.getURI() + "DSpaceBitstream").equals(descTypeResource)
+                ? desc.getChildText("description", DCTERMS_NS) : null;
+            // a DSpaceBitstream without a dcterms:description has no bundle name either; a null name would make
+            // getBundles throw a NullPointerException on the next resource and stop the whole harvest
+            if (StringUtils.isNotBlank(describedBundle)) {
+                bundleName = describedBundle;
                 log.debug("Setting bundle name to: " + bundleName);
             } else {
                 log.info("Could not obtain bundle name; using 'ORIGINAL'");
@@ -174,49 +222,45 @@ public class OREIngestionCrosswalk
                 targetBundle = targetBundles.get(0);
             }
 
-            URL ARurl = null;
-            InputStream in = null;
-            if (href != null) {
-                try {
-                    // Make sure the url string escapes all the oddball characters
-                    String processedURL = encodeForURL(href);
-                    if (validResourceUri(entryId, processedURL)) {
-                        // Generate a request for the aggregated resource
-                        ARurl = new URL(processedURL);
-                        in = ARurl.openStream();
-                    } else {
-                        throw new FileNotFoundException("Failed to validate " + processedURL);
-                    }
-                } catch (FileNotFoundException fe) {
-                    log.error("The provided URI failed to return a resource: " + href);
-                } catch (ConnectException fe) {
-                    log.error("The provided URI was invalid: " + href);
+            // Make sure the url string escapes all the oddball characters
+            String processedURL = encodeForURL(href);
+            // The trust anchor of the egress policy is the collection's oai_source, not entryId: entryId is
+            // read from this remote document and is therefore attacker-controlled.
+            InputStream fetched;
+            try {
+                fetched = resourceFetcher.fetch(OreUrlValidator.parse(processedURL), egressPolicy());
+            } catch (IOException ioe) {
+                // a transport failure has to drop this record only; escaping would stop the whole collection
+                // and, after removeAllBundles, commit the item without its files
+                throw transferFailed(href, ioe);
+            }
+            Bitstream newBitstream;
+            // try-with-resources so the HTTP connection and client the stream holds are always released
+            try (InputStream in = fetched) {
+                newBitstream = bitstreamService.create(context, targetBundle, in);
+            } catch (IOException ioe) {
+                // the bitstore wraps whatever it catches, so only the marker tells a download that broke off,
+                // or hit the size cap, from a full disk or a failed upload; those must stop the harvest
+                if (ExceptionUtils.indexOfType(ioe, SafeResourceFetcher.TransferFailedException.class) < 0) {
+                    throw ioe;
                 }
-            } else {
-                throw new CrosswalkException("Entry did not contain link to resource: " + entryId);
+                throw transferFailed(href, ioe);
             }
 
-            // ingest and update
-            if (in != null) {
-                Bitstream newBitstream = bitstreamService.create(context, targetBundle, in);
+            String bsName = resource.getAttributeValue("title");
+            newBitstream.setName(context, bsName);
 
-                String bsName = resource.getAttributeValue("title");
-                newBitstream.setName(context, bsName);
-
-                // Identify the format
-                String mimeString = resource.getAttributeValue("type");
-                BitstreamFormat bsFormat = bitstreamFormatService.findByMIMEType(context, mimeString);
-                if (bsFormat == null) {
-                    bsFormat = bitstreamFormatService.guessFormat(context, newBitstream);
-                }
-                newBitstream.setFormat(context, bsFormat);
-                bitstreamService.update(context, newBitstream);
-
-                bundleService.addBitstream(context, targetBundle, newBitstream);
-                bundleService.update(context, targetBundle);
-            } else {
-                throw new CrosswalkException("Could not retrieve bitstream: " + entryId);
+            // Identify the format
+            String mimeString = resource.getAttributeValue("type");
+            BitstreamFormat bsFormat = bitstreamFormatService.findByMIMEType(context, mimeString);
+            if (bsFormat == null) {
+                bsFormat = bitstreamFormatService.guessFormat(context, newBitstream);
             }
+            newBitstream.setFormat(context, bsFormat);
+            bitstreamService.update(context, newBitstream);
+
+            bundleService.addBitstream(context, targetBundle, newBitstream);
+            bundleService.update(context, targetBundle);
 
         }
         log.info(
@@ -263,60 +307,20 @@ public class OREIngestionCrosswalk
     }
 
     /**
-     * Validate a resource URI against the host and scheme of the remote OAI endpoint, or a configured
-     * list of allowed prefixes.
-     * This still implicitly "trusts" the remote OAI server, but will reject resource URIs with a totally
-     * different hostname to avoid downloading malicious resources from a compromised endpoint.
-     * Even if the URL prefix validation is disabled, schemes will still be enforced to http(s) so file:/// and
-     * other unwanted schemes cannot be used
-     * @param entryUrl the entryId of the parent ORE resource
-     * @param resourceUrl the resource URL of the aggregated ORE resource
-     * @return result of the validation
+     * Turn a failed download of a file into a rejection of this one record.
+     *
+     * @param href  the resource that could not be transferred
+     * @param cause the failure, kept so the real reason still reaches the log
+     * @return the rejection to throw
      */
-    private boolean validResourceUri(String entryUrl, String resourceUrl) {
-        try {
-            Set<String> allowedSchemes = Set.of("http", "https");
-            URI entryUri = new URI(entryUrl).normalize();
-            URI resourceUri = new URI(resourceUrl).normalize();
-            String scheme = resourceUri.getScheme();
-
-            if (scheme == null ||
-                    !allowedSchemes.contains(scheme.toLowerCase(Locale.ROOT))) {
-                log.warn("Illegal scheme requested for ORE resource: {}", resourceUri);
-                return false;
-            }
-
-            if (configurationService.getBooleanProperty("oai.harvester.ore.file.validateUrlPrefix", false)) {
-                for (String allowedPrefix : configurationService
-                        .getArrayProperty("oai.harvester.ore.file.allowedUrlPrefix")) {
-                    URI allowedUri = new URI(allowedPrefix).normalize();
-                    // Return true on the first allowed prefix match
-                    if (Objects.equals(resourceUri.getScheme(), allowedUri.getScheme())
-                            && Objects.equals(resourceUri.getHost().toLowerCase(Locale.ROOT),
-                            allowedUri.getHost().toLowerCase(Locale.ROOT))) {
-                        return true;
-                    }
-                }
-
-                // If no allowed prefixes were matched, we require scheme + host to match the remote OAI server
-                if (!Objects.equals(entryUri.getScheme(), resourceUri.getScheme())) {
-                    log.warn("Illegal scheme requested for ORE resource: {}", resourceUri);
-                    return false;
-                }
-                if (!Objects.equals(
-                        entryUri.getHost().toLowerCase(Locale.ROOT),
-                        resourceUri.getHost().toLowerCase(Locale.ROOT))) {
-                    log.warn("Illegal host requested for ORE resource: {}", resourceUri);
-                    return false;
-                }
-            }
-
-            return true;
-
-        } catch (URISyntaxException e) {
-            log.warn("Could not validate ORE resource URI: {}", resourceUrl);
-            return false;
-        }
+    private OreResourceRejectedException transferFailed(String href, IOException cause) {
+        // the cap is enforced while the body streams, so it arrives wrapped rather than as itself; anything else
+        // here is a timeout or a dropped connection, which may well work on the next run
+        boolean tooLarge =
+            ExceptionUtils.indexOfType(cause, SafeResourceFetcher.ResponseTooLargeException.class) >= 0;
+        return new OreResourceRejectedException(
+            tooLarge ? RejectionReason.RESPONSE_TOO_LARGE : RejectionReason.FETCH_FAILED_TEMPORARILY, href,
+            tooLarge ? "size cap exceeded" : "transfer failed", cause);
     }
 
 }

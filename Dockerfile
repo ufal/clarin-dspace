@@ -13,7 +13,7 @@ ARG DSPACE_VERSION=dspace-7_x
 ARG DOCKER_REGISTRY=docker.io
 
 # Step 1 - Run Maven Build
-FROM ${DOCKER_REGISTRY}/ufal/dspace-dependencies:${DSPACE_VERSION} AS build
+FROM ${DOCKER_REGISTRY}/dataquest/dspace-dependencies:${DSPACE_VERSION} AS build
 ARG TARGET_DIR=dspace-installer
 WORKDIR /app
 # The dspace-installer directory will be written to /install
@@ -45,6 +45,16 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 # Run necessary 'ant' deploy scripts
 RUN ant init_installation update_configs update_code update_webapps
+# dspace (uid 1100, created below) owns everything except the code and config. Doing it here keeps the
+# final image small, because COPY keeps the owner. The admin config API saves item-submission.xml in place,
+# and "stats-util -u" updates config/spiders.
+# The empty etc stays root's, because Flyway runs SQL from etc/postgres when it exists.
+# assetstore and sitemaps are created so that a new named volume there gets this owner.
+RUN mkdir -p /dspace/assetstore /dspace/etc /dspace/sitemaps \
+    && chown -R 1100:1100 /dspace \
+    && chown -R root:root /dspace/bin /dspace/config /dspace/etc /dspace/lib /dspace/webapps \
+    && chown -R 1100:1100 /dspace/config/item-submission.xml /dspace/config/spiders \
+    && chmod -R a+rX /dspace/bin
 
 # Step 3 - Run tomcat
 # Create a new tomcat image that does not retain the the build directory contents
@@ -55,7 +65,7 @@ ENV DSPACE_INSTALL=/dspace
 # because Kubernetes deployment accepts only numeric user IDs when specifying the container user.
 RUN useradd -u 1100 -m -s /bin/bash dspace
 # Copy the /dspace directory from 'ant_build' container to /dspace in this container
-COPY --chown=dspace:dspace --from=ant_build /dspace $DSPACE_INSTALL
+COPY --from=ant_build /dspace $DSPACE_INSTALL
 # Need host command for "[dspace]/bin/make-handle-config"
 RUN apt-get update \
     && apt-get install -y --no-install-recommends host \
@@ -71,7 +81,7 @@ ENV JAVA_OPTS=-Xmx2000m
 # In CATALINA_OPTS (Tomcat only), so that deployments overriding JAVA_OPTS (e.g. for the heap) keep them.
 ENV CATALINA_OPTS="-Dsun.net.client.defaultConnectTimeout=10000 -Dsun.net.client.defaultReadTimeout=60000"
 COPY scripts/restart_debug/* /usr/local/tomcat/bin
-COPY --chown=dspace:dspace scripts/index-scripts/* /dspace/bin
+COPY scripts/index-scripts/* /dspace/bin
 # Link the DSpace 'server' webapp into Tomcat's webapps directory.
 # This ensures that when we start Tomcat, it runs from /server path (e.g. http://localhost:8080/server/)
 RUN ln -s $DSPACE_INSTALL/webapps/server   /usr/local/tomcat/webapps/server
@@ -82,13 +92,20 @@ RUN ln -s $DSPACE_INSTALL/webapps/server   /usr/local/tomcat/webapps/server
 #    ln -s $DSPACE_INSTALL/webapps/server   /usr/local/tomcat/webapps/ROOT
 
 WORKDIR /usr/local/tomcat/bin
-RUN chmod u+x redebug.sh undebug.sh custom_run.sh
+RUN chmod a+rx redebug.sh undebug.sh custom_run.sh setenv.sh
 
-RUN mkdir -p /dspace/assetstore \
-    && chown dspace:dspace /dspace/assetstore \
-    && chown -Rv dspace:dspace /usr/local/tomcat
-# NOTE: /dspace/assetstore does not exist in the base image.
-# We create it so Docker named volumes inherit the correct ownership.
-# This only works for *named volumes* — bind mounts use host permissions.
+# /dspace is sticky: dspace can add folders there (temp, imports...) and delete its own, but cannot replace root's.
+# Tomcat's bin, conf and lib stay root's. webapps is dspace's, because the deploy entrypoint links the namespace
+# there. Auto deploy is off, and bin/setenv.sh removes anything else from webapps every time Tomcat starts.
+# Session persistence is off, so Tomcat does not load SESSIONS.ser from its writable work folder.
+# The default context.xml has the same Manager line commented out, so the check looks for it right before </Context>.
+RUN chown root:dspace /dspace \
+    && chmod 1775 /dspace \
+    && chown dspace:dspace /usr/local/tomcat/webapps \
+    && mkdir -p /usr/local/tomcat/conf/Catalina/localhost \
+    && sed -i 's/autoDeploy="true"/autoDeploy="false"/' /usr/local/tomcat/conf/server.xml \
+    && grep -q 'autoDeploy="false"' /usr/local/tomcat/conf/server.xml \
+    && sed -i 's#</Context>#    <Manager pathname="" />\n</Context>#' /usr/local/tomcat/conf/context.xml \
+    && grep -B1 '</Context>' /usr/local/tomcat/conf/context.xml | grep -q '<Manager pathname="" />'
 
 USER dspace

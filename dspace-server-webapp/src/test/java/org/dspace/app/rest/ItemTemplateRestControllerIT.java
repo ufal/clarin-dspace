@@ -30,22 +30,20 @@ import org.dspace.app.rest.model.patch.AddOperation;
 import org.dspace.app.rest.model.patch.Operation;
 import org.dspace.app.rest.model.patch.ReplaceOperation;
 import org.dspace.app.rest.test.AbstractControllerIntegrationTest;
-import org.dspace.authorize.service.ResourcePolicyService;
 import org.dspace.builder.CollectionBuilder;
 import org.dspace.builder.CommunityBuilder;
+import org.dspace.builder.GroupBuilder;
+import org.dspace.builder.ItemBuilder;
 import org.dspace.builder.ResourcePolicyBuilder;
 import org.dspace.content.Collection;
+import org.dspace.content.Item;
 import org.dspace.core.Constants;
 import org.hamcrest.Matchers;
 import org.junit.Before;
 import org.junit.Test;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.MvcResult;
 
 public class ItemTemplateRestControllerIT extends AbstractControllerIntegrationTest {
-
-    @Autowired
-    ResourcePolicyService  resourcePolicyService;
 
     private ObjectMapper mapper;
     private String adminAuthToken;
@@ -168,14 +166,54 @@ public class ItemTemplateRestControllerIT extends AbstractControllerIntegrationT
     }
 
     @Test
-    public void getTemplateItemFromCollectionForbiddenTest() throws Exception {
+    public void getTemplateItemFromCollectionNotLoggedIn() throws Exception {
         setupTestTemplate();
-        String itemUuidString = installTestTemplate();
+        installTestTemplate();
 
-        resourcePolicyService.removePolicies(context, childCollection, Constants.READ);
+        getClient().perform(get(getCollectionTemplateItemUrlTemplate(childCollection.getID().toString())))
+                   .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    public void getTemplateItemFromCollectionNoRights() throws Exception {
+        setupTestTemplate();
+        installTestTemplate();
+
         String tokenEperson = getAuthToken(eperson.getEmail(), password);
         getClient(tokenEperson).perform(get(getCollectionTemplateItemUrlTemplate(childCollection.getID().toString())))
                 .andExpect(status().isForbidden());
+    }
+
+    @Test
+    public void getTemplateItemFromCollectionAsSubmitter() throws Exception {
+        setupTestTemplate();
+        installTestTemplate();
+
+        GroupBuilder.createCollectionSubmitterGroup(context, childCollection)
+                    .addMember(eperson)
+                    .build();
+        String submitterToken = getAuthToken(eperson.getEmail(), password);
+
+        getClient(submitterToken)
+            .perform(get(getCollectionTemplateItemUrlTemplate(childCollection.getID().toString())))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.type", is("itemtemplate")));
+    }
+
+    @Test
+    public void getTemplateItemFromCollectionAsCollectionAdmin() throws Exception {
+        setupTestTemplate();
+        installTestTemplate();
+
+        GroupBuilder.createCollectionAdminGroup(context, childCollection)
+                    .addMember(eperson)
+                    .build();
+        String collectionAdminToken = getAuthToken(eperson.getEmail(), password);
+
+        getClient(collectionAdminToken)
+            .perform(get(getCollectionTemplateItemUrlTemplate(childCollection.getID().toString())))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.type", is("itemtemplate")));
     }
 
     @Test
@@ -195,6 +233,77 @@ public class ItemTemplateRestControllerIT extends AbstractControllerIntegrationT
                                          MetadataMatcher.matchMetadata("dc.description.abstract",
                                                                        "dc description abstract content")))
                                  )));
+    }
+
+    @Test
+    public void getTemplateItemFromItemIdNotLoggedIn() throws Exception {
+        setupTestTemplate();
+        String itemUuidString = installTestTemplate();
+
+        getClient().perform(get(getTemplateItemUrlTemplate(itemUuidString)))
+                   .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    public void getTemplateItemFromItemIdNoRights() throws Exception {
+        setupTestTemplate();
+        String itemUuidString = installTestTemplate();
+
+        String tokenEperson = getAuthToken(eperson.getEmail(), password);
+        getClient(tokenEperson).perform(get(getTemplateItemUrlTemplate(itemUuidString)))
+                               .andExpect(status().isForbidden());
+    }
+
+    @Test
+    public void getTemplateItemFromItemIdAsSubmitter() throws Exception {
+        setupTestTemplate();
+        String itemUuidString = installTestTemplate();
+
+        GroupBuilder.createCollectionSubmitterGroup(context, childCollection)
+                    .addMember(eperson)
+                    .build();
+        String submitterToken = getAuthToken(eperson.getEmail(), password);
+
+        getClient(submitterToken).perform(get(getTemplateItemUrlTemplate(itemUuidString)))
+                                 .andExpect(status().isOk())
+                                 .andExpect(jsonPath("$.id", is(itemUuidString)));
+    }
+
+    @Test
+    public void getTemplateItemFromItemIdAsCollectionAdmin() throws Exception {
+        setupTestTemplate();
+        String itemUuidString = installTestTemplate();
+
+        GroupBuilder.createCollectionAdminGroup(context, childCollection)
+                    .addMember(eperson)
+                    .build();
+        String collectionAdminToken = getAuthToken(eperson.getEmail(), password);
+
+        getClient(collectionAdminToken).perform(get(getTemplateItemUrlTemplate(itemUuidString)))
+                                       .andExpect(status().isOk())
+                                       .andExpect(jsonPath("$.id", is(itemUuidString)));
+    }
+
+    @Test
+    public void getTemplateItemFromItemIdNonexisting() throws Exception {
+        String tokenEperson = getAuthToken(eperson.getEmail(), password);
+        getClient(tokenEperson).perform(get(getTemplateItemUrlTemplate("16a4b65b-3b3f-4ef5-8058-ef6f5a653ef9")))
+                               .andExpect(status().isNotFound());
+    }
+
+    @Test
+    public void getTemplateItemFromItemIdOfRegularItem() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Item item = ItemBuilder.createItem(context, childCollection).withTitle("Regular item").build();
+        context.restoreAuthSystemState();
+        String itemUrl = getTemplateItemUrlTemplate(item.getID().toString());
+
+        // the permission plugin lets non-template items through, so the endpoint itself must answer 404
+        getClient().perform(get(itemUrl))
+                   .andExpect(status().isNotFound());
+        String tokenEperson = getAuthToken(eperson.getEmail(), password);
+        getClient(tokenEperson).perform(get(itemUrl))
+                               .andExpect(status().isNotFound());
     }
 
     @Test

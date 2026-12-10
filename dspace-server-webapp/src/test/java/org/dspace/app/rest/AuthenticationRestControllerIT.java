@@ -29,6 +29,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.io.InputStream;
+import java.net.URI;
 import java.text.ParseException;
 import java.util.Base64;
 import java.util.Map;
@@ -1003,6 +1004,22 @@ public class AuthenticationRestControllerIT extends AbstractControllerIntegratio
     }
 
     @Test
+    public void testLoginWithCredentialsInQueryStringFails() throws Exception {
+        getClient().perform(post("/api/authn/login?user={user}&password={password}", eperson.getEmail(), password))
+                   .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    public void testLoginWithOneCredentialInQueryStringFails() throws Exception {
+        getClient().perform(post("/api/authn/login?password={password}", password)
+                                .param("user", eperson.getEmail()))
+                   .andExpect(status().isUnauthorized());
+        getClient().perform(post(URI.create("/api/authn/login?%75ser=" + eperson.getEmail()))
+                                .param("password", password))
+                   .andExpect(status().isUnauthorized());
+    }
+
+    @Test
     public void testLoginEmptyRequest() throws Exception {
         getClient().perform(post("/api/authn/login"))
                    .andExpect(status().isUnauthorized())
@@ -1198,7 +1215,7 @@ public class AuthenticationRestControllerIT extends AbstractControllerIntegratio
         //Simulate that a shibboleth authentication has happened
         String token = getClient().perform(post("/api/authn/login")
                     .with(ip("123.123.123.123"))
-                    .header("SHIB-MAIL", eperson.getEmail()))
+                    .requestAttr("SHIB-MAIL", eperson.getEmail()))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getHeader(AUTHORIZATION_HEADER).replace(AUTHORIZATION_TYPE, "");
 
@@ -1219,7 +1236,7 @@ public class AuthenticationRestControllerIT extends AbstractControllerIntegratio
         //Simulate that a new shibboleth authentication has happened from another IP
         token = getClient().perform(post("/api/authn/login")
                 .with(ip("234.234.234.234"))
-                .header("SHIB-MAIL", eperson.getEmail()))
+                .requestAttr("SHIB-MAIL", eperson.getEmail()))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getHeader(AUTHORIZATION_HEADER).replace(AUTHORIZATION_TYPE, "");
 
