@@ -374,9 +374,11 @@
                     <label>Nahrát soubor z URI (Admin only field)</label>
                     <input-type>onebox</input-type>
                     <hint>
-                        Zadejte absolutní cestu k souboru na serveru. Soubor musí být v adresáři uvedeném v
-                        upload.big.file.allowed.dirs (výchozí je dočasný adresář Tomcatu). Toto pole použijte pro soubory větší
-                        než limit 4 GB pro nahrávání. Jakmile zadáte cestu k souboru, klikněte na tlačítko „Uložit“ pro zahájení nahrávání.
+                        Prosím, zadejte úplnou cestu k souboru, ať už z místního serveru, nebo z webové lokace (HTTP).
+                        Maximální velikost nahrávaného souboru je 4 GB. Pokud chcete nahrát soubor větší než tento limit, zadejte jeho URL.
+                        Ujistěte se, že administrátor je obeznámen s URL souboru datového proudu (bitstream).
+                        Jakmile zadáte cestu k souboru nebo URL, klikněte na tlačítko „Uložit“ pro zahájení nahrávání.
+                        Poznámka: Cesta k souboru musí být absolutní.
                     </hint>
                     <required></required>
                     <acl>
@@ -1755,9 +1757,11 @@
                     <label>Nahrát soubor z URI (Admin only field)</label>
                     <input-type>onebox</input-type>
                     <hint>
-                        Zadejte absolutní cestu k souboru na serveru. Soubor musí být v adresáři uvedeném v
-                        upload.big.file.allowed.dirs (výchozí je dočasný adresář Tomcatu). Toto pole použijte pro soubory větší
-                        než limit 4 GB pro nahrávání. Jakmile zadáte cestu k souboru, klikněte na tlačítko „Uložit“ pro zahájení nahrávání.
+                        Prosím, zadejte úplnou cestu k souboru, ať už z místního serveru, nebo z webové lokace (HTTP).
+                        Maximální velikost nahrávaného souboru je 4 GB. Pokud chcete nahrát soubor větší než tento limit, zadejte jeho URL.
+                        Ujistěte se, že administrátor je obeznámen s URL souboru datového proudu (bitstream).
+                        Jakmile zadáte cestu k souboru nebo URL, klikněte na tlačítko „Uložit“ pro zahájení nahrávání.
+                        Poznámka: Cesta k souboru musí být absolutní.
                     </hint>
                     <required></required>
                     <acl>
@@ -1999,9 +2003,11 @@
                     <label>Nahrát soubor z URI (Admin only field)</label>
                     <input-type>onebox</input-type>
                     <hint>
-                        Zadejte absolutní cestu k souboru na serveru. Soubor musí být v adresáři uvedeném v
-                        upload.big.file.allowed.dirs (výchozí je dočasný adresář Tomcatu). Toto pole použijte pro soubory větší
-                        než limit 4 GB pro nahrávání. Jakmile zadáte cestu k souboru, klikněte na tlačítko „Uložit“ pro zahájení nahrávání.
+                        Prosím, zadejte úplnou cestu k souboru, ať už z místního serveru, nebo z webové lokace (HTTP).
+                        Maximální velikost nahrávaného souboru je 4 GB. Pokud chcete nahrát soubor větší než tento limit, zadejte jeho URL.
+                        Ujistěte se, že administrátor je obeznámen s URL souboru datového proudu (bitstream).
+                        Jakmile zadáte cestu k souboru nebo URL, klikněte na tlačítko „Uložit“ pro zahájení nahrávání.
+                        Poznámka: Cesta k souboru musí být absolutní.
                     </hint>
                     <required></required>
                     <acl>

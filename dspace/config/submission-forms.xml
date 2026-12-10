@@ -398,9 +398,11 @@
                     <label>Upload file from URI (Admin only field)</label>
                     <input-type>onebox</input-type>
                     <hint>
-                        Please enter the absolute path of a file on the server. The file must be in a directory listed in
-                        upload.big.file.allowed.dirs (by default the Tomcat temp directory). Use this field for files bigger
-                        than the 4GB upload limit. Once the file path is entered, click the 'Save' button to begin the upload.
+                        Please enter the full path of the file, either from the local server or an HTTP location.
+                        The maximum upload size for a file is 4GB. To upload a file larger than this limit, provide the
+                        URL of the file. Ensure the admin is aware of the URL of the bitstream file.
+                        Once the file path or URL is entered, click the 'Save' button to begin the upload.
+                        Note: The file path must be an absolute path.
                     </hint>
                     <required></required>
                     <acl>
@@ -1791,9 +1793,11 @@
                     <label>Upload file from URI (Admin only field)</label>
                     <input-type>onebox</input-type>
                     <hint>
-                        Please enter the absolute path of a file on the server. The file must be in a directory listed in
-                        upload.big.file.allowed.dirs (by default the Tomcat temp directory). Use this field for files bigger
-                        than the 4GB upload limit. Once the file path is entered, click the 'Save' button to begin the upload.
+                        Please enter the full path of the file, either from the local server or an HTTP location.
+                        The maximum upload size for a file is 4GB. To upload a file larger than this limit, provide the
+                        URL of the file. Ensure the admin is aware of the URL of the bitstream file.
+                        Once the file path or URL is entered, click the 'Save' button to begin the upload.
+                        Note: The file path must be an absolute path.
                     </hint>
                     <required></required>
                     <acl>
@@ -2045,9 +2049,11 @@
                     <label>Upload file from URI (Admin only field)</label>
                     <input-type>onebox</input-type>
                     <hint>
-                        Please enter the absolute path of a file on the server. The file must be in a directory listed in
-                        upload.big.file.allowed.dirs (by default the Tomcat temp directory). Use this field for files bigger
-                        than the 4GB upload limit. Once the file path is entered, click the 'Save' button to begin the upload.
+                        Please enter the full path of the file, either from the local server or an HTTP location.
+                        The maximum upload size for a file is 4GB. To upload a file larger than this limit, provide the
+                        URL of the file. Ensure the admin is aware of the URL of the bitstream file.
+                        Once the file path or URL is entered, click the 'Save' button to begin the upload.
+                        Note: The file path must be an absolute path.
                     </hint>
                     <required></required>
                     <acl>
