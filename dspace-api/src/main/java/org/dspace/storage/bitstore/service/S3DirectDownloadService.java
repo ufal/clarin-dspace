@@ -15,4 +15,21 @@ package org.dspace.storage.bitstore.service;
 public interface S3DirectDownloadService {
     /** Generate a presigned URL for the S3 object, named {@code bitstreamName}, valid 1 second to 7 days. */
     String generatePresignedUrl(String bucket, String key, int expirationSeconds, String bitstreamName);
+
+    /**
+     * Generate a presigned URL, serving it with a caller-supplied Content-Disposition.
+     *
+     * Without this the redirect always forced {@code attachment}, so turning on direct downloads silently
+     * disabled inline preview for every format in {@code webui.content_disposition_inline}.
+     *
+     * @param bucket             the S3 bucket name
+     * @param key                the bitstream path in the S3 bucket
+     * @param expirationSeconds  the number of seconds until the URL expires, 1 second to 7 days
+     * @param bitstreamName      the name of the bitstream, used when no disposition is given
+     * @param contentDisposition the Content-Disposition to serve (control characters become spaces),
+     *                           or null for {@code attachment}
+     * @return the presigned URL
+     */
+    String generatePresignedUrl(String bucket, String key, int expirationSeconds, String bitstreamName,
+                                String contentDisposition);
 }

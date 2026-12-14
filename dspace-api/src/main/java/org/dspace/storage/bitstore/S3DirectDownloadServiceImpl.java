@@ -10,6 +10,7 @@ package org.dspace.storage.bitstore;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
 import java.time.Duration;
 
 import org.apache.commons.lang3.StringUtils;
@@ -48,6 +49,12 @@ public class S3DirectDownloadServiceImpl implements S3DirectDownloadService {
 
     @Override
     public String generatePresignedUrl(String bucket, String key, int expirationSeconds, String bitstreamName) {
+        return generatePresignedUrl(bucket, key, expirationSeconds, bitstreamName, null);
+    }
+
+    @Override
+    public String generatePresignedUrl(String bucket, String key, int expirationSeconds, String bitstreamName,
+                                       String contentDisposition) {
         if (StringUtils.isBlank(bucket)) {
             throw new IllegalArgumentException("Cannot presign an S3 URL without a bucket name");
         }
@@ -65,10 +72,17 @@ public class S3DirectDownloadServiceImpl implements S3DirectDownloadService {
                     + " seconds; a presigned URL is valid for at least 1 second and at most 7 days");
         }
 
+        // The caller passes the disposition it would have served itself, so that redirecting to S3 does not
+        // silently turn an inline preview into a download; falling back to `attachment` is the safe default.
+        // S3 sends this header, not Tomcat, so control characters are replaced with spaces here.
+        String disposition = StringUtils.isNotBlank(contentDisposition)
+                ? contentDisposition.replaceAll("[\\x00-\\x1F\\x7F]", " ")
+                : buildContentDisposition(bitstreamName);
+
         GetObjectRequest getObjectRequest = GetObjectRequest.builder()
                 .bucket(bucket)
                 .key(key)
-                .responseContentDisposition(contentDisposition(bitstreamName))
+                .responseContentDisposition(disposition)
                 .build();
         GetObjectPresignRequest presignRequest = GetObjectPresignRequest.builder()
                 .signatureDuration(signatureDuration)
@@ -83,11 +97,50 @@ public class S3DirectDownloadServiceImpl implements S3DirectDownloadService {
         }
     }
 
-    /** Builds Content-Disposition: the quoted fallback drops CR, LF and quotes, {@code filename*} is RFC 5987. */
-    private String contentDisposition(String bitstreamName) {
-        String fallbackName = bitstreamName.replaceAll("[\r\n\"]", "_");
-        String encodedName = URLEncoder.encode(bitstreamName, StandardCharsets.UTF_8).replace("+", "%20");
-        return String.format("attachment; filename=\"%s\"; filename*=UTF-8''%s", fallbackName, encodedName);
+    /**
+     * Build the Content-Disposition value the way vanilla's HttpHeadersInitializer does: an ASCII
+     * fallback in {@code filename} for clients that predate RFC 5987, plus the real UTF-8 name in
+     * {@code filename*} for everyone else. S3 direct download has no upstream counterpart, so the
+     * logic is copied from vanilla rather than shared.
+     */
+    private String buildContentDisposition(String name) {
+        return String.format("attachment; filename=\"%s\"; filename*=UTF-8''%s",
+                createFallbackAsciiName(name), createEncodedUtf8Name(name));
+    }
+
+    /**
+     * Creates a safe ASCII-only fallback filename by removing diacritics (accents)
+     * and replacing any remaining non-ASCII characters.
+     * E.g., "ä-ö-é.pdf" becomes "a-o-e.pdf".
+     * @param originalFilename The original filename.
+     * @return A string containing only ASCII characters.
+     */
+    private String createFallbackAsciiName(String originalFilename) {
+        if (originalFilename == null) {
+            return "";
+        }
+        String normalized = Normalizer.normalize(originalFilename, Normalizer.Form.NFD);
+        String withoutAccents = normalized.replaceAll("\\p{InCombiningDiacriticalMarks}+", "");
+        // Two deviations from vanilla: CR/LF are dropped so a crafted name cannot inject a header,
+        // and \ and " are escaped so the name cannot close the quoted-string early.
+        return withoutAccents.replaceAll("[^\\x00-\\x7F]", "")
+                .replaceAll("[\\r\\n]", "")
+                .replace("\\", "\\\\")
+                .replace("\"", "\\\"");
+    }
+
+    /**
+     * Creates a percent-encoded UTF-8 filename according to RFC 5987.
+     * This is for the `filename*` parameter.
+     * E.g., "ä ö é.pdf" becomes "%C3%A4%20%C3%B6%20%C3%A9.pdf".
+     * @param originalFilename The original filename.
+     * @return A percent-encoded string.
+     */
+    private String createEncodedUtf8Name(String originalFilename) {
+        if (originalFilename == null) {
+            return "";
+        }
+        return URLEncoder.encode(originalFilename, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     private S3Presigner getS3Presigner() {

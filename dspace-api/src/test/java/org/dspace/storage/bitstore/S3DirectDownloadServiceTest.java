@@ -124,7 +124,57 @@ public class S3DirectDownloadServiceTest extends AbstractDSpaceTest {
         URI url = URI.create(
                 s3DirectDownloadService.generatePresignedUrl(BUCKET, KEY, EXPIRATION_SECONDS, "rates €.txt"));
 
-        assertEquals("attachment; filename=\"rates €.txt\"; filename*=UTF-8''rates%20%E2%82%AC.txt",
+        assertEquals("attachment; filename=\"rates .txt\"; filename*=UTF-8''rates%20%E2%82%AC.txt",
+                queryOf(url).get("response-content-disposition"));
+    }
+
+    // Spaces must be %20 in filename*, not '+', and the fallback is transliterated ASCII
+    @Test
+    public void spacesAndDiacriticsInFilename() {
+        URI url = URI.create(s3DirectDownloadService.generatePresignedUrl(BUCKET, KEY, EXPIRATION_SECONDS,
+                "Příliš žluťoučký kůň.txt"));
+
+        assertEquals("attachment; filename=\"Prilis zlutoucky kun.txt\"; "
+                + "filename*=UTF-8''P%C5%99%C3%ADli%C5%A1%20%C5%BElu%C5%A5ou%C4%8Dk%C3%BD%20k%C5%AF%C5%88.txt",
+                queryOf(url).get("response-content-disposition"));
+    }
+
+    // A trailing backslash used to escape the closing quote and swallow filename*
+    @Test
+    public void backslashInFilename() {
+        URI url = URI.create(
+                s3DirectDownloadService.generatePresignedUrl(BUCKET, KEY, EXPIRATION_SECONDS, "evil\\"));
+
+        assertEquals("attachment; filename=\"evil\\\\\"; filename*=UTF-8''evil%5C",
+                queryOf(url).get("response-content-disposition"));
+    }
+
+    // The caller's disposition has to win, otherwise enabling direct downloads kills inline preview
+    @Test
+    public void callerSuppliedDispositionIsUsedVerbatim() {
+        String supplied = "inline; filename=\"paper.pdf\"; filename*=UTF-8''paper.pdf";
+        URI url = URI.create(s3DirectDownloadService.generatePresignedUrl(BUCKET, KEY, EXPIRATION_SECONDS,
+                "paper.pdf", supplied));
+
+        assertEquals(supplied, queryOf(url).get("response-content-disposition"));
+    }
+
+    // S3 sends the caller's header itself, so control characters must not reach it
+    @Test
+    public void controlCharsInSuppliedDispositionAreReplaced() {
+        URI url = URI.create(s3DirectDownloadService.generatePresignedUrl(BUCKET, KEY, EXPIRATION_SECONDS,
+                "a.pdf", "attachment; filename=\"a\nb\t.pdf\""));
+
+        assertEquals("attachment; filename=\"a b .pdf\"", queryOf(url).get("response-content-disposition"));
+    }
+
+    // ... and a blank disposition still falls back to attachment
+    @Test
+    public void blankDispositionFallsBackToAttachment() {
+        URI url = URI.create(s3DirectDownloadService.generatePresignedUrl(BUCKET, KEY, EXPIRATION_SECONDS,
+                "paper.pdf", " "));
+
+        assertEquals("attachment; filename=\"paper.pdf\"; filename*=UTF-8''paper.pdf",
                 queryOf(url).get("response-content-disposition"));
     }
 

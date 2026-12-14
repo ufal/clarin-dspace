@@ -289,8 +289,11 @@ public class BitstreamRestController {
             }
 
             int expirationTime = configurationService.getIntProperty("s3.download.direct.expiration", 3600);
-            String presignedUrl =
-                    s3DirectDownloadService.generatePresignedUrl(bucket, bitstreamPath, expirationTime, bitName);
+            // Serve the same Content-Disposition the non-redirect path would have sent, so that enabling
+            // direct downloads does not silently turn every inline preview into a forced download.
+            String contentDisposition = httpHeaders.getFirst(HttpHeaders.CONTENT_DISPOSITION);
+            String presignedUrl = s3DirectDownloadService.generatePresignedUrl(
+                    bucket, bitstreamPath, expirationTime, bitName, contentDisposition);
 
             if (StringUtils.isBlank(presignedUrl)) {
                 throw new IllegalStateException("Failed to generate presigned URL for bitstream: " + bitInternalId);

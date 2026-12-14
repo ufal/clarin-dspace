@@ -11,6 +11,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
@@ -57,6 +58,8 @@ public class BitstreamS3DirectDownloadIT extends AbstractControllerIntegrationTe
     private static final String FILE_NAME = "testfile.txt";
     private static final String FILE_CONTENT = "TestBitstreamContent";
     private static final int EXPIRATION_SECONDS = 120;
+    private static final String ATTACHMENT_DISPOSITION =
+            "attachment; filename=\"" + FILE_NAME + "\"; filename*=UTF-8''" + FILE_NAME;
 
     @Autowired
     private ConfigurationService configurationService;
@@ -94,7 +97,8 @@ public class BitstreamS3DirectDownloadIT extends AbstractControllerIntegrationTe
 
     @Test
     public void redirectsToPresignedUrl() throws Exception {
-        when(s3DirectDownloadService.generatePresignedUrl(anyString(), anyString(), anyInt(), anyString()))
+        when(s3DirectDownloadService.generatePresignedUrl(anyString(), anyString(), anyInt(), anyString(),
+                nullable(String.class)))
                 .thenReturn(PRESIGNED_URL);
         Bitstream bitstream = originalBundleBitstream();
 
@@ -103,12 +107,32 @@ public class BitstreamS3DirectDownloadIT extends AbstractControllerIntegrationTe
                 .andExpect(header().string(HttpHeaders.LOCATION, PRESIGNED_URL));
 
         verify(s3DirectDownloadService)
-                .generatePresignedUrl(eq(BUCKET), anyString(), eq(EXPIRATION_SECONDS), eq(FILE_NAME));
+                .generatePresignedUrl(eq(BUCKET), anyString(), eq(EXPIRATION_SECONDS), eq(FILE_NAME),
+                        eq(ATTACHMENT_DISPOSITION));
+    }
+
+    @Test
+    public void redirectKeepsInlineDisposition() throws Exception {
+        // The redirect must serve what the streaming path would: inline for an allowlisted format
+        configurationService.setProperty("webui.content_disposition_inline", new String[] {"text/plain"});
+        when(s3DirectDownloadService.generatePresignedUrl(anyString(), anyString(), anyInt(), anyString(),
+                nullable(String.class)))
+                .thenReturn(PRESIGNED_URL);
+        Bitstream bitstream = originalBundleBitstream();
+
+        getClient().perform(get("/api/core/bitstreams/" + bitstream.getID() + "/content"))
+                .andExpect(status().isFound())
+                .andExpect(header().string(HttpHeaders.LOCATION, PRESIGNED_URL));
+
+        verify(s3DirectDownloadService)
+                .generatePresignedUrl(eq(BUCKET), anyString(), eq(EXPIRATION_SECONDS), eq(FILE_NAME),
+                        eq("inline; filename=\"" + FILE_NAME + "\"; filename*=UTF-8''" + FILE_NAME));
     }
 
     @Test
     public void redirectDoesNotOpenStream() throws Exception {
-        when(s3DirectDownloadService.generatePresignedUrl(anyString(), anyString(), anyInt(), anyString()))
+        when(s3DirectDownloadService.generatePresignedUrl(anyString(), anyString(), anyInt(), anyString(),
+                nullable(String.class)))
                 .thenReturn(PRESIGNED_URL);
         Bitstream bitstream = originalBundleBitstream();
         BitstreamStorageService storage = StorageServiceFactory.getInstance().getBitstreamStorageService();
@@ -127,7 +151,8 @@ public class BitstreamS3DirectDownloadIT extends AbstractControllerIntegrationTe
 
     @Test
     public void redirectsToPresignedUrlByHandle() throws Exception {
-        when(s3DirectDownloadService.generatePresignedUrl(anyString(), anyString(), anyInt(), anyString()))
+        when(s3DirectDownloadService.generatePresignedUrl(anyString(), anyString(), anyInt(), anyString(),
+                nullable(String.class)))
                 .thenReturn(PRESIGNED_URL);
         originalBundleBitstream();
         String[] handleParts = item.getHandle().split("/");
@@ -138,7 +163,8 @@ public class BitstreamS3DirectDownloadIT extends AbstractControllerIntegrationTe
                 .andExpect(header().string(HttpHeaders.LOCATION, PRESIGNED_URL));
 
         verify(s3DirectDownloadService)
-                .generatePresignedUrl(eq(BUCKET), anyString(), eq(EXPIRATION_SECONDS), eq(FILE_NAME));
+                .generatePresignedUrl(eq(BUCKET), anyString(), eq(EXPIRATION_SECONDS), eq(FILE_NAME),
+                        eq(ATTACHMENT_DISPOSITION));
     }
 
     @Test
