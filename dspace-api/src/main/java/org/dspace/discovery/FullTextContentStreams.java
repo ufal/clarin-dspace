@@ -28,14 +28,25 @@ import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
 import org.apache.solr.common.util.ContentStreamBase;
+import org.dspace.authorize.AuthorizationBitstreamUtils;
 import org.dspace.authorize.AuthorizeException;
+import org.dspace.authorize.ResourcePolicy;
+import org.dspace.authorize.factory.AuthorizeServiceFactory;
+import org.dspace.authorize.service.AuthorizeService;
+import org.dspace.authorize.service.ResourcePolicyService;
 import org.dspace.content.Bitstream;
 import org.dspace.content.BitstreamFormat;
 import org.dspace.content.Bundle;
 import org.dspace.content.Item;
+import org.dspace.content.factory.ClarinServiceFactory;
 import org.dspace.content.factory.ContentServiceFactory;
 import org.dspace.content.service.BitstreamService;
+import org.dspace.content.service.clarin.ClarinLicenseResourceMappingService;
+import org.dspace.core.Constants;
 import org.dspace.core.Context;
+import org.dspace.eperson.Group;
+import org.dspace.eperson.factory.EPersonServiceFactory;
+import org.dspace.eperson.service.GroupService;
 
 /**
  * Construct a <code>ContentStream</code> from a <code>File</code>
@@ -48,6 +59,12 @@ public class FullTextContentStreams extends ContentStreamBase {
     protected final Context context;
     protected List<FullTextBitstream> fullTextStreams;
     protected BitstreamService bitstreamService;
+    protected AuthorizeService authorizeService;
+    protected ResourcePolicyService resourcePolicyService;
+    protected GroupService groupService;
+    protected ClarinLicenseResourceMappingService clarinLicenseResourceMappingService;
+    protected Group anonymousGroup;
+    private boolean anonymousGroupResolved;
 
     public FullTextContentStreams(Context context, Item parentItem) throws SQLException {
         this.context = context;
@@ -79,19 +96,123 @@ public class FullTextContentStreams extends ContentStreamBase {
                 log.debug("Processing full-text bitstreams. Item handle: " + sourceInfo);
 
                 for (Bitstream fulltextBitstream : emptyIfNull(bitstreams)) {
+                    if (fulltextBitstream == null) {
+                        log.error("Found a NULL bitstream when processing full-text files: item handle:" + sourceInfo);
+                        continue;
+                    }
+
+                    if (!isAnonymousReadable(parentItem, fulltextBitstream)) {
+                        log.debug("Skipping restricted full-text bitstream "
+                                + fulltextBitstream.getSequenceID() + " for item " + sourceInfo);
+                        continue;
+                    }
+
                     fullTextStreams.add(new FullTextBitstream(sourceInfo, fulltextBitstream));
 
-                    if (fulltextBitstream != null) {
-                        log.debug("Added BitStream: "
-                                + fulltextBitstream.getStoreNumber() + " "
-                                + fulltextBitstream.getSequenceID() + " "
-                                + fulltextBitstream.getName());
-                    } else {
-                        log.error("Found a NULL bitstream when processing full-text files: item handle:" + sourceInfo);
+                    log.debug("Added BitStream: "
+                            + fulltextBitstream.getStoreNumber() + " "
+                            + fulltextBitstream.getSequenceID() + " "
+                            + fulltextBitstream.getName());
+                }
+            }
+        }
+    }
+
+    /**
+     * Full text is indexed only when Anonymous can download the TEXT bitstream and its ORIGINAL source.
+     * The text gets a copy of the source policies only once, so both are checked. Text of an item without
+     * ORIGINAL files is skipped, because its license can no longer be checked. An error counts as no.
+     */
+    private boolean isAnonymousReadable(Item parentItem, Bitstream textBitstream) {
+        try {
+            if (!anonymousCanDownload(textBitstream)) {
+                return false;
+            }
+            List<Bitstream> sources = findSourceBitstreams(parentItem, textBitstream);
+            if (sources.isEmpty()) {
+                return false;
+            }
+            for (Bitstream source : sources) {
+                if (!anonymousCanDownload(source)) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (SQLException | RuntimeException e) {
+            log.error("Unable to check read access for full-text bitstream of item "
+                    + sourceInfo + ": " + e.getMessage(), e);
+            return false;
+        }
+    }
+
+    /**
+     * True when Anonymous may read the bitstream and its CLARIN license, if any, lets anonymous users
+     * download it (confirmation NOT_REQUIRED or ALLOW_ANONYMOUS).
+     */
+    private boolean anonymousCanDownload(Bitstream bitstream) throws SQLException {
+        return hasAnonymousRead(bitstream) && AuthorizationBitstreamUtils.licenseAllowsAnonymous(
+            getClarinLicenseResourceMappingService().findByBitstreamUUID(context, bitstream.getID()));
+    }
+
+    /**
+     * True when a date-valid READ policy is given to Anonymous or to a group that contains Anonymous.
+     */
+    private boolean hasAnonymousRead(Bitstream bitstream) throws SQLException {
+        Group anonymous = getAnonymousGroup();
+        if (anonymous == null) {
+            return false;
+        }
+        List<ResourcePolicy> policies =
+            getAuthorizeService().getPoliciesActionFilter(context, bitstream, Constants.READ);
+        for (ResourcePolicy policy : policies) {
+            Group policyGroup = policy.getGroup();
+            if (policyGroup == null || !getResourcePolicyService().isDateValid(policy)) {
+                continue;
+            }
+            if (anonymous.equals(policyGroup)
+                    || getGroupService().isParentOf(context, policyGroup, anonymous)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Looked up once per item instead of once per bitstream.
+     */
+    private Group getAnonymousGroup() throws SQLException {
+        if (!anonymousGroupResolved) {
+            anonymousGroup = getGroupService().findByName(context, Group.ANONYMOUS);
+            anonymousGroupResolved = true;
+        }
+        return anonymousGroup;
+    }
+
+    /**
+     * The ORIGINAL files the text was extracted from. Text extraction names its output "source name" + ".txt".
+     * When no ORIGINAL file has that name (renamed, or text added by hand), all ORIGINAL files count.
+     */
+    private List<Bitstream> findSourceBitstreams(Item parentItem, Bitstream textBitstream) {
+        String textName = textBitstream.getName();
+        String sourceName = textName != null && textName.endsWith(".txt")
+            ? textName.substring(0, textName.length() - ".txt".length()) : null;
+
+        List<Bitstream> originals = new ArrayList<>();
+        List<Bitstream> sources = new ArrayList<>();
+        for (Bundle bundle : emptyIfNull(parentItem.getBundles())) {
+            if (StringUtils.equals(Constants.CONTENT_BUNDLE_NAME, bundle.getName())) {
+                for (Bitstream bitstream : emptyIfNull(bundle.getBitstreams())) {
+                    if (bitstream == null) {
+                        continue;
+                    }
+                    originals.add(bitstream);
+                    if (sourceName != null && sourceName.equals(bitstream.getName())) {
+                        sources.add(bitstream);
                     }
                 }
             }
         }
+        return sources.isEmpty() ? originals : sources;
     }
 
     @Override
@@ -151,6 +272,35 @@ public class FullTextContentStreams extends ContentStreamBase {
             bitstreamService = ContentServiceFactory.getInstance().getBitstreamService();
         }
         return bitstreamService;
+    }
+
+    private AuthorizeService getAuthorizeService() {
+        if (authorizeService == null) {
+            authorizeService = AuthorizeServiceFactory.getInstance().getAuthorizeService();
+        }
+        return authorizeService;
+    }
+
+    private ResourcePolicyService getResourcePolicyService() {
+        if (resourcePolicyService == null) {
+            resourcePolicyService = AuthorizeServiceFactory.getInstance().getResourcePolicyService();
+        }
+        return resourcePolicyService;
+    }
+
+    private GroupService getGroupService() {
+        if (groupService == null) {
+            groupService = EPersonServiceFactory.getInstance().getGroupService();
+        }
+        return groupService;
+    }
+
+    private ClarinLicenseResourceMappingService getClarinLicenseResourceMappingService() {
+        if (clarinLicenseResourceMappingService == null) {
+            clarinLicenseResourceMappingService =
+                ClarinServiceFactory.getInstance().getClarinLicenseResourceMappingService();
+        }
+        return clarinLicenseResourceMappingService;
     }
 
     private class FullTextBitstream {

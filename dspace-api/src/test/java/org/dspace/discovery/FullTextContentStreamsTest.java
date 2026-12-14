@@ -18,12 +18,24 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.UUID;
 
 import org.apache.commons.io.IOUtils;
+import org.dspace.authorize.ResourcePolicy;
+import org.dspace.authorize.service.AuthorizeService;
+import org.dspace.authorize.service.ResourcePolicyService;
 import org.dspace.content.Bitstream;
 import org.dspace.content.Bundle;
 import org.dspace.content.Item;
+import org.dspace.content.clarin.ClarinLicense;
+import org.dspace.content.clarin.ClarinLicense.Confirmation;
+import org.dspace.content.clarin.ClarinLicenseResourceMapping;
 import org.dspace.content.service.BitstreamService;
+import org.dspace.content.service.clarin.ClarinLicenseResourceMappingService;
+import org.dspace.core.Constants;
+import org.dspace.eperson.Group;
+import org.dspace.eperson.service.GroupService;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -44,6 +56,30 @@ public class FullTextContentStreamsTest {
     private BitstreamService bitstreamService;
 
     @Mock
+    private AuthorizeService authorizeService;
+
+    @Mock
+    private ResourcePolicyService resourcePolicyService;
+
+    @Mock
+    private GroupService groupService;
+
+    @Mock
+    private Group anonymousGroup;
+
+    @Mock
+    private ResourcePolicy anonymousReadPolicy;
+
+    @Mock
+    private Group nestedAnonymousGroup;
+
+    @Mock
+    private ResourcePolicy nestedGroupReadPolicy;
+
+    @Mock
+    private ResourcePolicy embargoedReadPolicy;
+
+    @Mock
     private Item item;
 
     @Mock
@@ -61,6 +97,26 @@ public class FullTextContentStreamsTest {
     @Mock
     private Bitstream textBitstream3;
 
+    @Mock
+    private Bitstream derivedTextBitstream;
+
+    @Mock
+    private Bitstream sourceBitstream;
+
+    @Mock
+    private Bitstream publicOriginalBitstream;
+
+    @Mock
+    private Bitstream otherOriginalBitstream;
+
+    @Mock
+    private ClarinLicenseResourceMappingService clarinLicenseResourceMappingService;
+
+    @Mock
+    private ClarinLicenseResourceMapping licenseMapping;
+
+    @Mock
+    private ClarinLicense license;
 
     @Before
     public void setUp() throws Exception {
@@ -83,7 +139,27 @@ public class FullTextContentStreamsTest {
         when(bitstreamService.retrieve(null, textBitstream3))
             .thenReturn(new ByteArrayInputStream("This is text 3".getBytes(StandardCharsets.UTF_8)));
 
+        // By default every TEXT bitstream is readable by anonymous users.
+        when(groupService.findByName(null, Group.ANONYMOUS)).thenReturn(anonymousGroup);
+        when(anonymousReadPolicy.getGroup()).thenReturn(anonymousGroup);
+        when(resourcePolicyService.isDateValid(anonymousReadPolicy)).thenReturn(true);
+        when(authorizeService.getPoliciesActionFilter(null, textBitstream1, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
+        when(authorizeService.getPoliciesActionFilter(null, textBitstream2, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
+        when(authorizeService.getPoliciesActionFilter(null, textBitstream3, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
+        // By default the ORIGINAL bundle holds one public file without a license: text without any ORIGINAL
+        // file is never indexed.
+        when(originalBundle.getBitstreams()).thenReturn(Arrays.asList(publicOriginalBitstream));
+        when(authorizeService.getPoliciesActionFilter(null, publicOriginalBitstream, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
+
         streams.bitstreamService = bitstreamService;
+        streams.authorizeService = authorizeService;
+        streams.resourcePolicyService = resourcePolicyService;
+        streams.groupService = groupService;
+        streams.clarinLicenseResourceMappingService = clarinLicenseResourceMappingService;
     }
 
     @Test
@@ -199,6 +275,214 @@ public class FullTextContentStreamsTest {
                    content.contains("java.io.IOException"));
         assertTrue("The data should contain data on the exception that occurred",
                    content.contains("NOTFOUND"));
+    }
+
+    @Test
+    public void testRestrictedTextBitstreamIsNotIndexed() throws Exception {
+        when(item.getBundles()).thenReturn(Arrays.asList(originalBundle, textBundle));
+        when(textBundle.getBitstreams()).thenReturn(Arrays.asList(textBitstream1, textBitstream2, textBitstream3));
+        // The second bitstream is not readable by anonymous users and must be skipped.
+        when(authorizeService.getPoliciesActionFilter(null, textBitstream2, Constants.READ))
+            .thenReturn(Collections.emptyList());
+
+        streams.init(item);
+
+        assertEquals("Only the anonymously readable bitstreams should be included",
+                     "Full Text 1;Full Text 3", streams.getName());
+        assertEquals("The size should exclude the restricted bitstream", (Long) 4L, streams.getSize());
+        assertFalse("Content stream should not be empty", streams.isEmpty());
+        InputStream inputStream = streams.getStream();
+        assertNotNull(inputStream);
+        String content = IOUtils.toString(inputStream, StandardCharsets.UTF_8);
+        assertTrue("The data should contain the text of the first (readable) bitstream",
+                   content.contains("This is text 1"));
+        assertFalse("The data should NOT contain the text of the restricted bitstream",
+                    content.contains("This is text 2"));
+        assertTrue("The data should contain the text of the third (readable) bitstream",
+                   content.contains("This is text 3"));
+    }
+
+    @Test
+    public void testTextWithRestrictedSourceOriginalIsNotIndexed() throws Exception {
+        when(derivedTextBitstream.getName()).thenReturn("doc.pdf.txt");
+        when(sourceBitstream.getName()).thenReturn("doc.pdf");
+
+        when(item.getBundles()).thenReturn(Arrays.asList(originalBundle, textBundle));
+        when(originalBundle.getBitstreams()).thenReturn(Arrays.asList(sourceBitstream));
+        when(textBundle.getBitstreams()).thenReturn(Arrays.asList(derivedTextBitstream));
+
+        // The extracted-text derivative itself is readable by anonymous users ...
+        when(authorizeService.getPoliciesActionFilter(null, derivedTextBitstream, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
+        // ... but its matching source file in the ORIGINAL bundle is restricted (policy drift).
+        when(authorizeService.getPoliciesActionFilter(null, sourceBitstream, Constants.READ))
+            .thenReturn(Collections.emptyList());
+
+        streams.init(item);
+
+        assertTrue("Text must be excluded when its source file is not anonymously readable",
+                   streams.isEmpty());
+        assertEquals("The name should be empty", "", streams.getName());
+    }
+
+    @Test
+    public void testTextReadableViaGroupContainingAnonymousIsIndexed() throws Exception {
+        when(item.getBundles()).thenReturn(Arrays.asList(originalBundle, textBundle));
+        when(textBundle.getBitstreams()).thenReturn(Arrays.asList(textBitstream1));
+        // The READ policy is granted not to Anonymous directly, but to a group that contains Anonymous,
+        // which still makes the bitstream anonymously readable.
+        when(nestedGroupReadPolicy.getGroup()).thenReturn(nestedAnonymousGroup);
+        when(resourcePolicyService.isDateValid(nestedGroupReadPolicy)).thenReturn(true);
+        when(groupService.isParentOf(null, nestedAnonymousGroup, anonymousGroup)).thenReturn(true);
+        when(authorizeService.getPoliciesActionFilter(null, textBitstream1, Constants.READ))
+            .thenReturn(Collections.singletonList(nestedGroupReadPolicy));
+
+        streams.init(item);
+
+        assertFalse("Text readable through a group that contains Anonymous must be indexed",
+                    streams.isEmpty());
+        assertEquals("Only the readable bitstream should be included", "Full Text 1", streams.getName());
+    }
+
+    @Test
+    public void testTextUnderEmbargoIsNotIndexed() throws Exception {
+        when(item.getBundles()).thenReturn(Arrays.asList(originalBundle, textBundle));
+        when(textBundle.getBitstreams()).thenReturn(Arrays.asList(textBitstream1));
+        // The Anonymous READ policy exists but its start date is still in the future
+        when(embargoedReadPolicy.getGroup()).thenReturn(anonymousGroup);
+        when(resourcePolicyService.isDateValid(embargoedReadPolicy)).thenReturn(false);
+        when(authorizeService.getPoliciesActionFilter(null, textBitstream1, Constants.READ))
+            .thenReturn(Collections.singletonList(embargoedReadPolicy));
+
+        streams.init(item);
+
+        assertTrue("Text must be excluded while the Anonymous READ policy is not date-valid", streams.isEmpty());
+    }
+
+    @Test
+    public void testTextOfSourceWithSignInLicenseIsNotIndexed() throws Exception {
+        publicTextOfLicensedSource("doc.pdf");
+        when(licenseMapping.getLicense()).thenReturn(license);
+        for (Confirmation confirmation : Arrays.asList(Confirmation.ASK_ONLY_ONCE, Confirmation.ASK_ALWAYS)) {
+            when(license.getConfirmation()).thenReturn(confirmation);
+
+            streams.init(item);
+
+            assertTrue("Text must be excluded when the license of its source is " + confirmation,
+                       streams.isEmpty());
+        }
+    }
+
+    @Test
+    public void testTextOfSourceWithAnonymousLicenseIsIndexed() throws Exception {
+        publicTextOfLicensedSource("doc.pdf");
+        when(licenseMapping.getLicense()).thenReturn(license);
+        for (Confirmation confirmation : Arrays.asList(Confirmation.NOT_REQUIRED, Confirmation.ALLOW_ANONYMOUS)) {
+            when(license.getConfirmation()).thenReturn(confirmation);
+
+            streams.init(item);
+
+            assertEquals("Text must be indexed when the license of its source is " + confirmation,
+                         "doc.pdf.txt", streams.getName());
+        }
+    }
+
+    @Test
+    public void testTextOfRenamedSourceIsCheckedAgainstAllOriginals() throws Exception {
+        // doc.pdf was renamed after its text was extracted, so no ORIGINAL file is called doc.pdf
+        publicTextOfLicensedSource("renamed.pdf");
+        when(licenseMapping.getLicense()).thenReturn(license);
+        when(license.getConfirmation()).thenReturn(Confirmation.ASK_ALWAYS);
+
+        streams.init(item);
+
+        assertTrue("Text must be excluded when an ORIGINAL file has a sign-in license", streams.isEmpty());
+    }
+
+    @Test
+    public void testTextIsNotIndexedWhenLicenseMappingHasNoLicense() throws Exception {
+        publicTextOfLicensedSource("doc.pdf");
+
+        streams.init(item);
+
+        assertTrue("Text must be excluded when the license cannot be checked", streams.isEmpty());
+    }
+
+    @Test
+    public void testTextWithSignInLicenseOfItsOwnIsNotIndexed() throws Exception {
+        UUID textId = UUID.randomUUID();
+        when(derivedTextBitstream.getID()).thenReturn(textId);
+        when(item.getBundles()).thenReturn(Arrays.asList(originalBundle, textBundle));
+        when(textBundle.getBitstreams()).thenReturn(Arrays.asList(derivedTextBitstream));
+        when(authorizeService.getPoliciesActionFilter(null, derivedTextBitstream, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
+        when(clarinLicenseResourceMappingService.findByBitstreamUUID(null, textId))
+            .thenReturn(Collections.singletonList(licenseMapping));
+        when(licenseMapping.getLicense()).thenReturn(license);
+        when(license.getConfirmation()).thenReturn(Confirmation.ASK_ALWAYS);
+
+        streams.init(item);
+
+        assertTrue("Text must be excluded when its own license requires sign-in", streams.isEmpty());
+    }
+
+    @Test
+    public void testTextWithoutAnyOriginalFileIsNotIndexed() throws Exception {
+        // the ORIGINAL file was deleted, its text and the copied Anonymous READ policy stayed
+        when(item.getBundles()).thenReturn(Arrays.asList(textBundle));
+        when(textBundle.getBitstreams()).thenReturn(Arrays.asList(textBitstream1));
+
+        streams.init(item);
+
+        assertTrue("Text must be excluded when no ORIGINAL file is left to check", streams.isEmpty());
+    }
+
+    @Test
+    public void testTextOfPublicSourceIsIndexedNextToRestrictedOriginal() throws Exception {
+        publicTextOfLicensedSource("doc.pdf");
+        // doc.pdf itself has no license; the other ORIGINAL file has no READ policy at all, so it is restricted
+        when(clarinLicenseResourceMappingService.findByBitstreamUUID(null, sourceBitstream.getID()))
+            .thenReturn(Collections.emptyList());
+        when(otherOriginalBitstream.getName()).thenReturn("restricted.pdf");
+        when(originalBundle.getBitstreams()).thenReturn(Arrays.asList(sourceBitstream, otherOriginalBitstream));
+
+        streams.init(item);
+
+        assertEquals("Only the matching source decides about its text", "doc.pdf.txt", streams.getName());
+    }
+
+    @Test
+    public void testTextOfRenamedSourceIsIndexedWhenAllOriginalsArePublic() throws Exception {
+        publicTextOfLicensedSource("renamed.pdf");
+        when(clarinLicenseResourceMappingService.findByBitstreamUUID(null, sourceBitstream.getID()))
+            .thenReturn(Collections.emptyList());
+        when(originalBundle.getBitstreams()).thenReturn(Arrays.asList(sourceBitstream, publicOriginalBitstream));
+
+        streams.init(item);
+
+        assertEquals("Text must be indexed when every ORIGINAL file is public", "doc.pdf.txt", streams.getName());
+    }
+
+    /**
+     * Anonymous may read the ORIGINAL file and doc.pdf.txt, and the ORIGINAL file has a license mapping.
+     */
+    private void publicTextOfLicensedSource(String sourceName) throws Exception {
+        UUID sourceId = UUID.randomUUID();
+        when(derivedTextBitstream.getName()).thenReturn("doc.pdf.txt");
+        when(sourceBitstream.getName()).thenReturn(sourceName);
+        when(sourceBitstream.getID()).thenReturn(sourceId);
+
+        when(item.getBundles()).thenReturn(Arrays.asList(originalBundle, textBundle));
+        when(originalBundle.getBitstreams()).thenReturn(Arrays.asList(sourceBitstream));
+        when(textBundle.getBitstreams()).thenReturn(Arrays.asList(derivedTextBitstream));
+
+        when(authorizeService.getPoliciesActionFilter(null, derivedTextBitstream, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
+        when(authorizeService.getPoliciesActionFilter(null, sourceBitstream, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
+
+        when(clarinLicenseResourceMappingService.findByBitstreamUUID(null, sourceId))
+            .thenReturn(Collections.singletonList(licenseMapping));
     }
 
 }
