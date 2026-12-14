@@ -13,7 +13,6 @@ import static org.dspace.authenticate.OrcidAuthenticationBean.ORCID_REGISTRATION
 
 import java.io.IOException;
 import java.text.MessageFormat;
-import java.util.ArrayList;
 
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -22,10 +21,10 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.dspace.app.rest.utils.Utils;
 import org.dspace.authenticate.OrcidAuthentication;
 import org.dspace.authenticate.OrcidAuthenticationBean;
 import org.dspace.core.Context;
-import org.dspace.core.Utils;
 import org.dspace.services.ConfigurationService;
 import org.dspace.services.factory.DSpaceServicesFactory;
 import org.dspace.utils.DSpace;
@@ -136,16 +135,7 @@ public class OrcidLoginFilter extends StatelessLoginFilter {
 
         // Validate that the redirectURL matches either the server or UI hostname. It
         // *cannot* be an arbitrary URL.
-        String redirectHostName = Utils.getHostName(redirectUrl);
-        String serverHostName = Utils.getHostName(configurationService.getProperty("dspace.server.url"));
-        ArrayList<String> allowedHostNames = new ArrayList<>();
-        allowedHostNames.add(serverHostName);
-        String[] allowedUrls = configurationService.getArrayProperty("rest.cors.allowed-origins");
-        for (String url : allowedUrls) {
-            allowedHostNames.add(Utils.getHostName(url));
-        }
-
-        if (StringUtils.equalsAnyIgnoreCase(redirectHostName, allowedHostNames.toArray(new String[0]))) {
+        if (Utils.isTrustedRedirectUrl(redirectUrl, configurationService)) {
             log.debug("Orcid redirecting to " + redirectUrl);
             response.sendRedirect(redirectUrl);
         } else {
