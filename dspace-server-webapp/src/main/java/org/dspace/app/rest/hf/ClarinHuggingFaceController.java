@@ -15,10 +15,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
-import javax.ws.rs.InternalServerErrorException;
 
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.ws.rs.InternalServerErrorException;
 import org.apache.catalina.connector.ClientAbortException;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
@@ -26,7 +26,6 @@ import org.apache.logging.log4j.Logger;
 import org.apache.tomcat.util.http.FastHttpDateFormat;
 import org.dspace.app.rest.utils.ContextUtil;
 import org.dspace.app.rest.utils.HttpHeadersInitializer;
-import org.dspace.app.statistics.clarin.ClarinMatomoBitstreamTracker;
 import org.dspace.authorize.AuthorizeException;
 import org.dspace.authorize.service.AuthorizeService;
 import org.dspace.content.Bitstream;
@@ -103,9 +102,6 @@ public class ClarinHuggingFaceController {
 
     @Autowired
     private EventService eventService;
-
-    @Autowired
-    private ClarinMatomoBitstreamTracker matomoBitstreamTracker;
 
     @Autowired
     private S3DirectDownloadService s3DirectDownloadService;
@@ -385,7 +381,7 @@ public class ClarinHuggingFaceController {
                 ? bitstream.getName() : bitstream.getID().toString();
         String quotedEtag = "\"" + bitstream.getChecksum() + "\"";
         long sizeBytes = bitstream.getSizeBytes();
-        long lastModifiedMillis = item.getLastModified() != null ? item.getLastModified().getTime() : 0L;
+        long lastModifiedMillis = item.getLastModified() != null ? item.getLastModified().toEpochMilli() : 0L;
 
         if (RequestMethod.HEAD.name().equals(request.getMethod())) {
             // HEAD is always answered locally (never redirected to S3), so that HuggingFace clients can
@@ -407,7 +403,7 @@ public class ClarinHuggingFaceController {
 
             // Track the download in Matomo - only if the downloading has started (the condition is
             // inside the method)
-            matomoBitstreamTracker.trackBitstreamDownload(context, request, bitstream, false);
+            eventService.fireEvent(new UsageEvent(UsageEvent.Action.VIEW, request, context, bitstream));
         }
 
         try {

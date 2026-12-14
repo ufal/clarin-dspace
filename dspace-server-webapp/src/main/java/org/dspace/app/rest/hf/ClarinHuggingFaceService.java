@@ -350,7 +350,7 @@ public class ClarinHuggingFaceService {
         for (Map.Entry<String, Bitstream> entry : originalFiles.entrySet()) {
             filenameToMd5.put(entry.getKey(), entry.getValue().getChecksum());
         }
-        long lastModifiedMillis = item.getLastModified() != null ? item.getLastModified().getTime() : 0L;
+        long lastModifiedMillis = item.getLastModified() != null ? item.getLastModified().toEpochMilli() : 0L;
         String itemUuid = item.getID().toString();
         return computeSha(itemUuid, lastModifiedMillis, filenameToMd5);
     }
@@ -410,7 +410,7 @@ public class ClarinHuggingFaceService {
         cardData.put("tags", new ArrayList<>(tags));
         modelInfo.setCardData(cardData);
 
-        long lastModifiedMillis = item.getLastModified() != null ? item.getLastModified().getTime() : 0L;
+        long lastModifiedMillis = item.getLastModified() != null ? item.getLastModified().toEpochMilli() : 0L;
         String lastModified = Instant.ofEpochMilli(lastModifiedMillis).toString();
         modelInfo.setLastModified(lastModified);
         modelInfo.setCreatedAt(resolveCreatedAt(item, lastModified));
