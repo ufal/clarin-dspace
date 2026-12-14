@@ -69,15 +69,15 @@ public class RestDSpaceRunnableHandler implements DSpaceRunnableHandler {
                                      final Set<Group> specialGroups) {
         Context context = new Context();
         try {
-            ePersonId = ePerson.getID();
+            this.ePersonId = ePerson != null ? ePerson.getID() : null;
             Process process = processService.create(context, ePerson, scriptName, parameters, specialGroups);
             processId = process.getID();
             this.scriptName = process.getName();
 
             context.complete();
         } catch (SQLException e) {
-            log.error("RestDSpaceRunnableHandler with ePerson: " + ePerson
-                .getEmail() + " for Script with name: " + scriptName +
+            log.error("RestDSpaceRunnableHandler with ePerson: " + (ePerson != null ? ePerson.getEmail() : null) +
+                          " for Script with name: " + scriptName +
                           " and parameters: " + parameters + " could nto be created", e);
         } finally {
             if (context.isValid()) {
@@ -90,11 +90,12 @@ public class RestDSpaceRunnableHandler implements DSpaceRunnableHandler {
     public void start() {
         Context context = new Context();
         try {
+            useProcessOwner(context);
             Process process = processService.find(context, processId);
             processService.start(context, process);
             context.complete();
             logInfo("The script has started");
-        } catch (SQLException e) {
+        } catch (SQLException | AuthorizeException e) {
             log.error("RestDSpaceRunnableHandler with process: " + processId + " could not be started", e);
         } finally {
             if (context.isValid()) {
@@ -107,6 +108,7 @@ public class RestDSpaceRunnableHandler implements DSpaceRunnableHandler {
     public void handleCompletion() {
         Context context = new Context();
         try {
+            useProcessOwner(context);
             Process process = processService.find(context, processId);
             processService.complete(context, process);
             logInfo("The script has completed");
@@ -144,6 +146,7 @@ public class RestDSpaceRunnableHandler implements DSpaceRunnableHandler {
 
         Context context = new Context();
         try {
+            useProcessOwner(context);
             Process process = processService.find(context, processId);
             processService.fail(context, process);
 
@@ -277,12 +280,13 @@ public class RestDSpaceRunnableHandler implements DSpaceRunnableHandler {
                                                 .getServiceByName("dspaceRunnableThreadExecutor", TaskExecutor.class);
         Context context = new Context();
         try {
+            useProcessOwner(context);
             Process process = processService.find(context, processId);
             process.setProcessStatus(ProcessStatus.SCHEDULED);
             processService.update(context, process);
             context.complete();
-        } catch (SQLException e) {
-            log.error("RestDSpaceRunnableHandler with process: " + processId + " ran into an SQLException", e);
+        } catch (SQLException | AuthorizeException e) {
+            log.error("RestDSpaceRunnableHandler with process: " + processId + " ran into an exception", e);
         } finally {
             if (context.isValid()) {
                 context.abort();
@@ -301,14 +305,23 @@ public class RestDSpaceRunnableHandler implements DSpaceRunnableHandler {
 
     private void addLogBitstreamToProcess(Context context) throws SQLException, IOException, AuthorizeException {
         try {
-            EPerson ePerson = ePersonService.find(context, ePersonId);
             Process process = processService.find(context, processId);
-
-            context.setCurrentUser(ePerson);
             processService.createLogBitstream(context, process);
         } catch (SQLException | IOException | AuthorizeException e) {
             log.error("RestDSpaceRunnableHandler with process: " + processId + " could not write log to process", e);
         }
+    }
+
+    /**
+     * Prepares a context for this handler's own changes to its process. The owner is loaded again because it may
+     * have changed, or been deleted, while the script ran. Authorization is turned off because the handler only
+     * moves its own process through its lifecycle, which must work also after the owner was deleted.
+     */
+    private void useProcessOwner(Context context) throws SQLException {
+        if (ePersonId != null) {
+            context.setCurrentUser(ePersonService.find(context, ePersonId));
+        }
+        context.turnOffAuthorisationSystem();
     }
 
     @Override
