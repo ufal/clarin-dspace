@@ -14,6 +14,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasProperty;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
@@ -61,7 +62,9 @@ import org.dspace.event.Event;
 import org.dspace.handle.PIDConfiguration;
 import org.dspace.services.ConfigurationService;
 import org.junit.Assert;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.springframework.beans.factory.annotation.Autowired;
 
 /**
@@ -76,6 +79,9 @@ public class ClarinWorkspaceItemRestRepositoryIT extends AbstractControllerInteg
             "info:eu-repo/grantAgreement/Test funding code";
     private static final String NON_EU_SPONSOR = "No EU;Test funding code;Test funding organization;Test funding name";
     private static final String EU_SPONSOR_RELATION = "info:eu-repo/grantAgreement/Test funding code";
+
+    @Rule
+    public TemporaryFolder tempFolder = new TemporaryFolder();
 
     @Autowired
     private ConfigurationService configurationService;
@@ -165,6 +171,44 @@ public class ClarinWorkspaceItemRestRepositoryIT extends AbstractControllerInteg
                 throw new Exception("Cannot delete the file in the end of the test: " + e.getMessage());
             }
         }
+    }
+
+    @Test
+    public void uploadFileFromServerIsRefusedForNonAdmin() throws Exception {
+        File file = tempFolder.newFile("data.txt");
+        WorkspaceItem wItem = createWorkspaceItemWithServerFile(file);
+
+        getClient(getAuthToken(eperson.getEmail(), password))
+                .perform(patch("/api/submission/workspaceitems/" + wItem.getID())
+                        .content(getReplaceTitlePatch())
+                        .contentType(MediaType.APPLICATION_JSON_PATCH_JSON))
+                .andExpect(status().isForbidden());
+
+        assertPatchRolledBack(wItem);
+    }
+
+    @Test
+    public void serverFilePathCannotBeStoredBySubmitterThroughItemEndpoint() throws Exception {
+        File file = tempFolder.newFile("data.txt");
+        WorkspaceItem wItem = createSimpleWorkspaceItem();
+
+        // The admin check runs only on the submission endpoint. It relies on the submitter not being able to
+        // store the path on the in-progress item any other way and let a later admin save upload it.
+        List<Operation> addServerFile = List.of(new AddOperation("/metadata/local.bitstream.redirectToURL",
+                List.of(Map.of("value", file.getAbsolutePath()))));
+        getClient(getAuthToken(eperson.getEmail(), password))
+                .perform(patch("/api/core/items/" + wItem.getItem().getID())
+                        .content(getPatchContent(addServerFile))
+                        .contentType(MediaType.APPLICATION_JSON_PATCH_JSON))
+                .andExpect(status().isForbidden());
+
+        getClient(getAuthToken(admin.getEmail(), password))
+                .perform(patch("/api/submission/workspaceitems/" + wItem.getID())
+                        .content(getReplaceTitlePatch())
+                        .contentType(MediaType.APPLICATION_JSON_PATCH_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.sections.upload.files", hasSize(0)));
+        Assert.assertTrue(file.exists());
     }
 
     @Test
@@ -1322,6 +1366,38 @@ public class ClarinWorkspaceItemRestRepositoryIT extends AbstractControllerInteg
         context.restoreAuthSystemState();
 
         return witem;
+    }
+
+    private WorkspaceItem createWorkspaceItemWithServerFile(File file) throws SQLException, AuthorizeException {
+        context.turnOffAuthorisationSystem();
+        parentCommunity = CommunityBuilder.createCommunity(context)
+                .withName("Parent Community")
+                .build();
+        Collection col = CollectionBuilder.createCollection(context, parentCommunity)
+                .withName("Collection").build();
+        // The submitter must own the item, so that a 403 comes from the server file check, not from the endpoint
+        context.setCurrentUser(eperson);
+        WorkspaceItem wItem = WorkspaceItemBuilder.createWorkspaceItem(context, col)
+                .withTitle("Test WorkspaceItem")
+                .withMetadata("local", "bitstream", "redirectToURL", file.getAbsolutePath())
+                .build();
+        context.restoreAuthSystemState();
+        return wItem;
+    }
+
+    private String getReplaceTitlePatch() {
+        List<Operation> operations = new ArrayList<Operation>();
+        operations.add(new ReplaceOperation("/sections/traditionalpageone/dc.title/0", Map.of("value", "New")));
+        return getPatchContent(operations);
+    }
+
+    private void assertPatchRolledBack(WorkspaceItem wItem) throws Exception {
+        getClient(getAuthToken(admin.getEmail(), password))
+                .perform(get("/api/submission/workspaceitems/" + wItem.getID()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.sections.upload.files", hasSize(0)))
+                .andExpect(jsonPath("$.sections.traditionalpageone['dc.title'][0].value",
+                        is("Test WorkspaceItem")));
     }
 
     /**
