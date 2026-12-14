@@ -48,8 +48,16 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 # Run necessary 'ant' deploy scripts
 RUN ant init_installation update_configs update_code update_webapps
-# A new named volume takes the owner of the folder it is mounted on, so create the volume folders ant does not create.
-RUN mkdir -p /dspace/assetstore /dspace/sitemaps
+# dspace (uid 1100, created below) owns everything except the code and config. Doing it here keeps the
+# final image small, because COPY keeps the owner. The admin config API saves item-submission.xml in place,
+# and "stats-util -u" updates config/spiders.
+# The empty etc stays root's, because Flyway runs SQL from etc/postgres when it exists.
+# assetstore and sitemaps are created so that a new named volume there gets this owner.
+RUN mkdir -p /dspace/assetstore /dspace/etc /dspace/sitemaps \
+    && chown -R 1100:1100 /dspace \
+    && chown -R root:root /dspace/bin /dspace/config /dspace/etc /dspace/lib /dspace/webapps \
+    && chown -R 1100:1100 /dspace/config/item-submission.xml /dspace/config/spiders \
+    && chmod -R a+rX /dspace/bin
 
 # Step 3 - Start up DSpace via Runnable JAR
 FROM docker.io/eclipse-temurin:${JDK_VERSION}
@@ -59,8 +67,12 @@ FROM docker.io/eclipse-temurin:${JDK_VERSION}
 ENV dspace__P__dir=/dspace
 # Run DSpace as 'dspace', not root. UID 1100 is the same as in the 7.x image.
 RUN useradd -u 1100 -m -s /bin/bash dspace
-# Copy the /dspace directory from 'ant_build' container to /dspace in this container
-COPY --chown=dspace:dspace --from=ant_build /dspace $dspace__P__dir
+# Copy the /dspace directory from 'ant_build' container to /dspace in this container.
+# No --chown here: COPY keeps the owners set in the ant stage, so the code and config stay root's.
+COPY --from=ant_build /dspace $dspace__P__dir
+# /dspace is sticky: dspace can add folders there (temp, imports...) and delete its own, but cannot replace root's.
+RUN chown root:dspace /dspace \
+    && chmod 1775 /dspace
 WORKDIR $dspace__P__dir
 # Need host command for "[dspace]/bin/make-handle-config"
 RUN apt-get update \
