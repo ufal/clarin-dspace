@@ -38,16 +38,11 @@ ARG TARGET_DIR=dspace-installer
 # COPY the /install directory from 'build' container to /dspace-src in this container
 COPY --from=build /install /dspace-src
 WORKDIR /dspace-src
-# Create the initial install deployment using ANT
-ENV ANT_VERSION=1.10.13
-ENV ANT_HOME=/tmp/ant-$ANT_VERSION
-ENV PATH=$ANT_HOME/bin:$PATH
-# Download and install 'ant'
-RUN mkdir $ANT_HOME && \
-    curl --silent --show-error --location --fail --retry 5 --output /tmp/apache-ant.tar.gz \
-      https://archive.apache.org/dist/ant/binaries/apache-ant-${ANT_VERSION}-bin.tar.gz && \
-    tar -zx --strip-components=1 -f /tmp/apache-ant.tar.gz -C $ANT_HOME && \
-    rm /tmp/apache-ant.tar.gz
+# Install Apache Ant
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ant \
+    && apt-get purge -y --auto-remove \
+    && rm -rf /var/lib/apt/lists/*
 # Run necessary 'ant' deploy scripts
 RUN ant init_installation update_configs update_code update_webapps
 
@@ -56,8 +51,11 @@ RUN ant init_installation update_configs update_code update_webapps
 FROM docker.io/tomcat:9-jdk${JDK_VERSION}
 # NOTE: DSPACE_INSTALL must align with the "dspace.dir" default configuration.
 ENV DSPACE_INSTALL=/dspace
+# We create a 'dspace' user to run DSpace instead of running as root. An explicit UID is required
+# because Kubernetes deployment accepts only numeric user IDs when specifying the container user.
+RUN useradd -u 1100 -m -s /bin/bash dspace
 # Copy the /dspace directory from 'ant_build' container to /dspace in this container
-COPY --from=ant_build /dspace $DSPACE_INSTALL
+COPY --chown=dspace:dspace --from=ant_build /dspace $DSPACE_INSTALL
 # Need host command for "[dspace]/bin/make-handle-config"
 RUN apt-get update \
     && apt-get install -y --no-install-recommends host \
@@ -67,8 +65,13 @@ RUN apt-get update \
 EXPOSE 8080 8009 8000
 # Give java extra memory (2GB)
 ENV JAVA_OPTS=-Xmx2000m
+# Default connect (10 s) and read (60 s, waiting for data) timeouts of the JDK's HTTP client for calls that don't
+# set their own, e.g. the CLARIN OIDC calls to the provider (discovery, JWKS, token, UserInfo), EPIC PID minting,
+# Matomo: without them, a remote server that accepts the connection but never answers blocks the thread forever.
+# In CATALINA_OPTS (Tomcat only), so that deployments overriding JAVA_OPTS (e.g. for the heap) keep them.
+ENV CATALINA_OPTS="-Dsun.net.client.defaultConnectTimeout=10000 -Dsun.net.client.defaultReadTimeout=60000"
 COPY scripts/restart_debug/* /usr/local/tomcat/bin
-COPY scripts/index-scripts/* /dspace/bin
+COPY --chown=dspace:dspace scripts/index-scripts/* /dspace/bin
 # Link the DSpace 'server' webapp into Tomcat's webapps directory.
 # This ensures that when we start Tomcat, it runs from /server path (e.g. http://localhost:8080/server/)
 RUN ln -s $DSPACE_INSTALL/webapps/server   /usr/local/tomcat/webapps/server
@@ -81,11 +84,9 @@ RUN ln -s $DSPACE_INSTALL/webapps/server   /usr/local/tomcat/webapps/server
 WORKDIR /usr/local/tomcat/bin
 RUN chmod u+x redebug.sh undebug.sh custom_run.sh
 
-# We create a 'dspace' user to run DSpace instead of running as root. An explicit UID is required 
-# because Kubernetes deployment accepts only numeric user IDs when specifying the container user.
-RUN useradd -u 1100 -m -s /bin/bash dspace \
-    && mkdir -p /dspace/assetstore \
-    && chown -Rv dspace: /dspace /usr/local/tomcat
+RUN mkdir -p /dspace/assetstore \
+    && chown dspace:dspace /dspace/assetstore \
+    && chown -Rv dspace:dspace /usr/local/tomcat
 # NOTE: /dspace/assetstore does not exist in the base image.
 # We create it so Docker named volumes inherit the correct ownership.
 # This only works for *named volumes* — bind mounts use host permissions.

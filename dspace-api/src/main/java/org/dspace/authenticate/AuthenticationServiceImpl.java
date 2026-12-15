@@ -12,7 +12,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import javax.servlet.http.HttpServletRequest;
 
 import org.dspace.authenticate.service.AuthenticationService;
@@ -38,11 +40,11 @@ import org.springframework.beans.factory.annotation.Autowired;
  * <b>Configuration</b><br>
  * The stack of authentication methods is defined by one property in the DSpace configuration:
  * <pre>
- *   plugin.sequence.org.dspace.eperson.AuthenticationMethod = <em>a list of method class names</em>
+ *   plugin.sequence.org.dspace.authenticate.AuthenticationMethod = <em>a list of method class names</em>
  *     <em>e.g.</em>
- *   plugin.sequence.org.dspace.eperson.AuthenticationMethod = \
- *       org.dspace.eperson.X509Authentication, \
- *       org.dspace.eperson.PasswordAuthentication
+ *   plugin.sequence.org.dspace.authenticate.AuthenticationMethod = \
+ *       org.dspace.authenticate.IPAuthentication, \
+ *       org.dspace.authenticate.PasswordAuthentication
  * </pre>
  * <p>
  * The "stack" is always traversed in order, with the methods
@@ -111,6 +113,7 @@ public class AuthenticationServiceImpl implements AuthenticationService {
                 }
                 if (ret == AuthenticationMethod.SUCCESS) {
                     updateLastActiveDate(context);
+                    context.setAuthenticationMethod(aMethodStack.getName());
                     return ret;
                 }
                 if (ret < bestRet) {
@@ -175,23 +178,23 @@ public class AuthenticationServiceImpl implements AuthenticationService {
     public List<Group> getSpecialGroups(Context context,
                                         HttpServletRequest request)
         throws SQLException {
-        List<Group> result = new ArrayList<>();
-        int totalLen = 0;
+        // Use a set to avoid duplicates: some AuthenticationMethod implementations (e.g. ClarinShibAuthentication,
+        // ClarinOidcAuthenticationBean) are applicable regardless of the current authentication method, and
+        // simply echo back the context's already-resolved special groups, so the same groups can otherwise be
+        // added once per such method found in the stack.
+        Set<Group> result = new LinkedHashSet<>();
 
         for (AuthenticationMethod method : getAuthenticationMethodStack()) {
 
             if (method.areSpecialGroupsApplicable(context, request)) {
 
                 List<Group> gl = method.getSpecialGroups(context, request);
-                if (gl.size() > 0) {
-                    result.addAll(gl);
-                    totalLen += gl.size();
-                }
+                result.addAll(gl);
 
             }
         }
 
-        return result;
+        return new ArrayList<>(result);
     }
 
     @Override
