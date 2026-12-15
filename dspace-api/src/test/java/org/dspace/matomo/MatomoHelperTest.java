@@ -9,6 +9,8 @@
 package org.dspace.matomo;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.util.Set;
@@ -41,5 +43,11 @@ public class MatomoHelperTest {
         JsonNode nbHits = node.get("response").get("views").get("total").get("2021").get("1").get("29").get("nb_hits");
         assertTrue(nbHits.isInt());
         assertEquals(2 + 1, nbHits.asInt());
+    }
+
+    @Test
+    public void parseXMLRejectsDoctype() {
+        assertNull(MatomoHelper.parseXML("<!DOCTYPE r [<!ENTITY e \"x\">]><r>&e;</r>"));
+        assertNotNull(MatomoHelper.parseXML("<result><row/></result>"));
     }
 }
