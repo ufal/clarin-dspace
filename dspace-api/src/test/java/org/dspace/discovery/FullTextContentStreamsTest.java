@@ -11,6 +11,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
@@ -36,6 +38,8 @@ import org.dspace.content.service.clarin.ClarinLicenseResourceMappingService;
 import org.dspace.core.Constants;
 import org.dspace.eperson.Group;
 import org.dspace.eperson.service.GroupService;
+import org.dspace.services.ConfigurationService;
+import org.dspace.storage.bitstore.service.BitstreamStorageService;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -48,12 +52,16 @@ public class FullTextContentStreamsTest {
 
     private static final String HANDLE = "1234567/123";
     private static final String CONTENT_TYPE = "text/plain";
+    private static final String RESTRICTED_BUNDLES_PROPERTY = "core.authorization.restricted-bundle";
 
     @InjectMocks
     private FullTextContentStreams streams;
 
     @Mock
     private BitstreamService bitstreamService;
+
+    @Mock
+    private BitstreamStorageService bitstreamStorageService;
 
     @Mock
     private AuthorizeService authorizeService;
@@ -63,6 +71,9 @@ public class FullTextContentStreamsTest {
 
     @Mock
     private GroupService groupService;
+
+    @Mock
+    private ConfigurationService configurationService;
 
     @Mock
     private Group anonymousGroup;
@@ -132,11 +143,11 @@ public class FullTextContentStreamsTest {
         when(textBitstream2.getSizeBytes()).thenReturn(2L);
         when(textBitstream3.getSizeBytes()).thenReturn(3L);
 
-        when(bitstreamService.retrieve(null, textBitstream1))
+        when(bitstreamStorageService.retrieve(null, textBitstream1))
             .thenReturn(new ByteArrayInputStream("This is text 1".getBytes(StandardCharsets.UTF_8)));
-        when(bitstreamService.retrieve(null, textBitstream2))
+        when(bitstreamStorageService.retrieve(null, textBitstream2))
             .thenReturn(new ByteArrayInputStream("This is text 2".getBytes(StandardCharsets.UTF_8)));
-        when(bitstreamService.retrieve(null, textBitstream3))
+        when(bitstreamStorageService.retrieve(null, textBitstream3))
             .thenReturn(new ByteArrayInputStream("This is text 3".getBytes(StandardCharsets.UTF_8)));
 
         // By default every TEXT bitstream is readable by anonymous users.
@@ -155,11 +166,17 @@ public class FullTextContentStreamsTest {
         when(authorizeService.getPoliciesActionFilter(null, publicOriginalBitstream, Constants.READ))
             .thenReturn(Collections.singletonList(anonymousReadPolicy));
 
+        // By default the TEXT bundle is not restricted, so a TEXT bitstream carries its own policies.
+        when(configurationService.getArrayProperty(RESTRICTED_BUNDLES_PROPERTY, Constants.DEFAULT_RESTRICTED_BUNDLES))
+            .thenReturn(new String[0]);
+
         streams.bitstreamService = bitstreamService;
+        streams.bitstreamStorageService = bitstreamStorageService;
         streams.authorizeService = authorizeService;
         streams.resourcePolicyService = resourcePolicyService;
         streams.groupService = groupService;
         streams.clarinLicenseResourceMappingService = clarinLicenseResourceMappingService;
+        streams.configurationService = configurationService;
     }
 
     @Test
@@ -252,7 +269,7 @@ public class FullTextContentStreamsTest {
     public void testBitstreamThrowingExceptionShouldNotStopIndexing() throws Exception {
         when(item.getBundles()).thenReturn(Arrays.asList(originalBundle, textBundle));
         when(textBundle.getBitstreams()).thenReturn(Arrays.asList(textBitstream1, textBitstream2, textBitstream3));
-        when(bitstreamService.retrieve(null, textBitstream2)).thenThrow(new IOException("NOTFOUND"));
+        when(bitstreamStorageService.retrieve(null, textBitstream2)).thenThrow(new IOException("NOTFOUND"));
 
         streams.init(item);
 
@@ -483,6 +500,220 @@ public class FullTextContentStreamsTest {
 
         when(clarinLicenseResourceMappingService.findByBitstreamUUID(null, sourceId))
             .thenReturn(Collections.singletonList(licenseMapping));
+    }
+
+    @Test
+    public void testRestrictedTextBundleIsIndexedWhenSourceIsReadable() throws Exception {
+        restrictTextBundle();
+        when(derivedTextBitstream.getName()).thenReturn("doc.pdf.txt");
+        when(sourceBitstream.getName()).thenReturn("doc.pdf");
+
+        when(item.getBundles()).thenReturn(Arrays.asList(originalBundle, textBundle));
+        when(originalBundle.getBitstreams()).thenReturn(Arrays.asList(sourceBitstream));
+        when(textBundle.getBitstreams()).thenReturn(Arrays.asList(derivedTextBitstream));
+
+        // A text bitstream in a restricted TEXT bundle has no policies at all (admin only),
+        // so only its public source file decides.
+        when(authorizeService.getPoliciesActionFilter(null, sourceBitstream, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
+        givenSourceChecksum(sourceBitstream, "abc");
+        givenRecordedSourceChecksum(derivedTextBitstream, "MD5:abc");
+
+        streams.init(item);
+
+        assertFalse("Text of a public source must be indexed even when the TEXT bundle is restricted",
+                    streams.isEmpty());
+        assertEquals("The name should match the text bitstream", "doc.pdf.txt", streams.getName());
+    }
+
+    @Test
+    public void testRestrictedTextBundleIsNotIndexedWhenSourceWasReplaced() throws Exception {
+        restrictTextBundle();
+        when(derivedTextBitstream.getName()).thenReturn("doc.pdf.txt");
+        when(sourceBitstream.getName()).thenReturn("doc.pdf");
+
+        when(item.getBundles()).thenReturn(Arrays.asList(originalBundle, textBundle));
+        when(originalBundle.getBitstreams()).thenReturn(Arrays.asList(sourceBitstream));
+        when(textBundle.getBitstreams()).thenReturn(Arrays.asList(derivedTextBitstream));
+
+        // The public file was uploaded in place of a restricted one with the same name; the text was extracted
+        // from the restricted one.
+        givenSourceChecksum(sourceBitstream, "new");
+        givenRecordedSourceChecksum(derivedTextBitstream, "MD5:old");
+        // lenient: the source policies are not consulted once the checksum does not match
+        lenient().when(authorizeService.getPoliciesActionFilter(null, sourceBitstream, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
+
+        streams.init(item);
+
+        assertTrue("Text extracted from a replaced file must not be indexed for the new file",
+                   streams.isEmpty());
+    }
+
+    @Test
+    public void testTextWithReadPolicyIsNotIndexedWhenRecordedSourceWasReplaced() throws Exception {
+        when(derivedTextBitstream.getName()).thenReturn("doc.pdf.txt");
+        when(sourceBitstream.getName()).thenReturn("doc.pdf");
+
+        when(item.getBundles()).thenReturn(Arrays.asList(originalBundle, textBundle));
+        when(originalBundle.getBitstreams()).thenReturn(Arrays.asList(sourceBitstream));
+        when(textBundle.getBitstreams()).thenReturn(Arrays.asList(derivedTextBitstream));
+
+        // TEXT is not restricted, so the text carries policies, here public ones; the file it was extracted
+        // from was replaced by another public file with the same name.
+        givenSourceChecksum(sourceBitstream, "new");
+        givenRecordedSourceChecksum(derivedTextBitstream, "MD5:old");
+        // lenient: the policies are not consulted once the checksum does not match
+        lenient().when(authorizeService.getPoliciesActionFilter(null, derivedTextBitstream, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
+        lenient().when(authorizeService.getPoliciesActionFilter(null, sourceBitstream, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
+
+        streams.init(item);
+
+        assertTrue("Text that records another source file must not be indexed, whatever its policies",
+                   streams.isEmpty());
+    }
+
+    @Test
+    public void testRestrictedTextBundleIsNotIndexedWithoutRecordedSourceChecksum() throws Exception {
+        restrictTextBundle();
+        when(derivedTextBitstream.getName()).thenReturn("doc.pdf.txt");
+        when(sourceBitstream.getName()).thenReturn("doc.pdf");
+
+        when(item.getBundles()).thenReturn(Arrays.asList(originalBundle, textBundle));
+        when(originalBundle.getBitstreams()).thenReturn(Arrays.asList(sourceBitstream));
+        when(textBundle.getBitstreams()).thenReturn(Arrays.asList(derivedTextBitstream));
+        // lenient: the source policies are not consulted without a recorded checksum
+        lenient().when(authorizeService.getPoliciesActionFilter(null, sourceBitstream, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
+
+        streams.init(item);
+
+        assertTrue("Admin-only text that does not record its source must not be indexed",
+                   streams.isEmpty());
+    }
+
+    @Test
+    public void testRestrictedTextBundleIsNotIndexedWhenSourceIsRestricted() throws Exception {
+        restrictTextBundle();
+        when(derivedTextBitstream.getName()).thenReturn("doc.pdf.txt");
+        when(sourceBitstream.getName()).thenReturn("doc.pdf");
+
+        when(item.getBundles()).thenReturn(Arrays.asList(originalBundle, textBundle));
+        when(originalBundle.getBitstreams()).thenReturn(Arrays.asList(sourceBitstream));
+        when(textBundle.getBitstreams()).thenReturn(Arrays.asList(derivedTextBitstream));
+
+        when(authorizeService.getPoliciesActionFilter(null, sourceBitstream, Constants.READ))
+            .thenReturn(Collections.emptyList());
+        givenSourceChecksum(sourceBitstream, "abc");
+        givenRecordedSourceChecksum(derivedTextBitstream, "MD5:abc");
+
+        streams.init(item);
+
+        assertTrue("Text must be excluded when its source file is not anonymously readable",
+                   streams.isEmpty());
+    }
+
+    @Test
+    public void testRestrictedTextBundleIsNotIndexedWithoutSource() throws Exception {
+        restrictTextBundle();
+        when(derivedTextBitstream.getName()).thenReturn("notes.txt");
+        when(sourceBitstream.getName()).thenReturn("doc.pdf");
+
+        when(item.getBundles()).thenReturn(Arrays.asList(originalBundle, textBundle));
+        when(originalBundle.getBitstreams()).thenReturn(Arrays.asList(sourceBitstream));
+        when(textBundle.getBitstreams()).thenReturn(Arrays.asList(derivedTextBitstream));
+
+        streams.init(item);
+
+        assertTrue("Text in a restricted TEXT bundle must be excluded when no source file matches",
+                   streams.isEmpty());
+    }
+
+    @Test
+    public void testRestrictedTextBundleKeepsCheckingLegacyTextPolicies() throws Exception {
+        restrictTextBundle();
+        when(derivedTextBitstream.getName()).thenReturn("doc.pdf.txt");
+        when(sourceBitstream.getName()).thenReturn("doc.pdf");
+
+        when(item.getBundles()).thenReturn(Arrays.asList(originalBundle, textBundle));
+        when(originalBundle.getBitstreams()).thenReturn(Arrays.asList(sourceBitstream));
+        when(textBundle.getBitstreams()).thenReturn(Arrays.asList(derivedTextBitstream));
+
+        // A text bitstream created before TEXT was restricted keeps its own READ policies; here an admin
+        // limited it to a non-anonymous group, so the public source file alone must not open it.
+        ResourcePolicy groupReadPolicy = mock(ResourcePolicy.class);
+        Group otherGroup = mock(Group.class);
+        when(groupReadPolicy.getGroup()).thenReturn(otherGroup);
+        when(resourcePolicyService.isDateValid(groupReadPolicy)).thenReturn(true);
+        when(authorizeService.getPoliciesActionFilter(null, derivedTextBitstream, Constants.READ))
+            .thenReturn(Collections.singletonList(groupReadPolicy));
+        // lenient: the source is not consulted once the text itself is found unreadable
+        lenient().when(authorizeService.getPoliciesActionFilter(null, sourceBitstream, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
+
+        streams.init(item);
+
+        assertTrue("Text with READ policies that exclude anonymous users must not be indexed",
+                   streams.isEmpty());
+    }
+
+    @Test
+    public void testRestrictedTextBundleIndexesLegacyPublicTextWithoutSource() throws Exception {
+        restrictTextBundle();
+        when(derivedTextBitstream.getName()).thenReturn("notes.txt");
+        when(sourceBitstream.getName()).thenReturn("doc.pdf");
+
+        when(item.getBundles()).thenReturn(Arrays.asList(originalBundle, textBundle));
+        when(originalBundle.getBitstreams()).thenReturn(Arrays.asList(sourceBitstream));
+        when(textBundle.getBitstreams()).thenReturn(Arrays.asList(derivedTextBitstream));
+
+        // A public text bitstream created before TEXT was restricted, whose name matches no source file,
+        // is checked against every ORIGINAL file
+        when(authorizeService.getPoliciesActionFilter(null, derivedTextBitstream, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
+        when(authorizeService.getPoliciesActionFilter(null, sourceBitstream, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
+
+        streams.init(item);
+
+        assertFalse("Public text created before TEXT was restricted must still be indexed",
+                    streams.isEmpty());
+        assertEquals("The name should match the text bitstream", "notes.txt", streams.getName());
+    }
+
+    @Test
+    public void testRestrictedTextOfSourceWithSignInLicenseIsNotIndexed() throws Exception {
+        restrictTextBundle();
+        publicTextOfLicensedSource("doc.pdf");
+        when(authorizeService.getPoliciesActionFilter(null, derivedTextBitstream, Constants.READ))
+            .thenReturn(Collections.emptyList());
+        when(licenseMapping.getLicense()).thenReturn(license);
+        when(license.getConfirmation()).thenReturn(Confirmation.ASK_ALWAYS);
+        givenSourceChecksum(sourceBitstream, "abc");
+        givenRecordedSourceChecksum(derivedTextBitstream, "MD5:abc");
+
+        streams.init(item);
+
+        assertTrue("Admin-only text must be excluded when the license of its source requires sign-in",
+                   streams.isEmpty());
+    }
+
+    private void restrictTextBundle() {
+        when(configurationService.getArrayProperty(RESTRICTED_BUNDLES_PROPERTY, Constants.DEFAULT_RESTRICTED_BUNDLES))
+            .thenReturn(Constants.DEFAULT_RESTRICTED_BUNDLES);
+    }
+
+    private void givenSourceChecksum(Bitstream source, String checksum) {
+        when(source.getChecksumAlgorithm()).thenReturn("MD5");
+        when(source.getChecksum()).thenReturn(checksum);
+    }
+
+    // what the media filter records on the text it extracts
+    private void givenRecordedSourceChecksum(Bitstream text, String recordedChecksum) {
+        when(bitstreamService.getMetadataFirstValue(text, "dc", "relation", "isformatof", Item.ANY))
+            .thenReturn(recordedChecksum);
     }
 
 }
