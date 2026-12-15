@@ -107,6 +107,28 @@ public class DiscoveryRestControllerIT extends AbstractControllerIntegrationTest
     List<Matcher<? super Object>> customSortFields = List.of(
     );
 
+    /**
+     * Original value of the discovery.highlights.escape-html property, saved here to restore it after running the
+     * tests.
+     */
+    boolean escapeHTML;
+
+    @Override
+    public void setUp() throws Exception {
+        super.setUp();
+        context.turnOffAuthorisationSystem();
+        escapeHTML = configurationService.getBooleanProperty("discovery.highlights.escape-html");
+        context.restoreAuthSystemState();
+    }
+
+    @Override
+    public void destroy() throws Exception {
+        context.turnOffAuthorisationSystem();
+        configurationService.setProperty("discovery.highlights.escape-html", escapeHTML);
+        context.restoreAuthSystemState();
+        super.destroy();
+    }
+
     @Test
     public void rootDiscoverTest() throws Exception {
 
@@ -1263,6 +1285,33 @@ public class DiscoveryRestControllerIT extends AbstractControllerIntegrationTest
                    .andExpect(jsonPath("$.filters", containsInAnyOrder(allExpectedSearchFilters)))
                    //These sortOptions need to be present as it's the default in the configuration
                    .andExpect(jsonPath("$.sortOptions", contains(allExpectedSortFields)));
+    }
+
+    @Test
+    public void discoverSearchSelfLinkKeepsScopeAndConfigurationTest() throws Exception {
+        context.turnOffAuthorisationSystem();
+
+        parentCommunity = CommunityBuilder.createCommunity(context)
+                                          .withName("Parent Community")
+                                          .build();
+
+        context.restoreAuthSystemState();
+
+        //The self link has to describe the request it answers
+        getClient().perform(get("/api/discover/search")
+                   .param("scope", parentCommunity.getID().toString())
+                   .param("configuration", "personOrOrgunit"))
+                   .andExpect(status().isOk())
+                   .andExpect(jsonPath("$._links.self.href",
+                                       containsString("scope=" + parentCommunity.getID())))
+                   .andExpect(jsonPath("$._links.self.href",
+                                       containsString("configuration=personOrOrgunit")));
+
+        //And it may not add parameters the request did not have
+        getClient().perform(get("/api/discover/search"))
+                   .andExpect(status().isOk())
+                   .andExpect(jsonPath("$._links.self.href", not(containsString("scope="))))
+                   .andExpect(jsonPath("$._links.self.href", not(containsString("configuration="))));
     }
 
     @Test
@@ -5823,6 +5872,10 @@ public class DiscoveryRestControllerIT extends AbstractControllerIntegrationTest
                          .andExpect(jsonPath("$._embedded.searchResult._embedded.objects", Matchers.contains(
                                              SearchResultMatcher.match("workflow", "pooltask", "pooltasks")
                           )))
+                         .andExpect(jsonPath("$._embedded.searchResult._embedded.objects", Matchers.contains(
+                                 allOf(hasJsonPath("$._embedded.indexableObject._embedded.workflowitem",
+                                         is(WorkflowItemMatcher.matchItemWithTitle(null, "Mathematical Theory"))))
+                         )))
                          .andExpect(jsonPath("$._embedded.searchResult.page.totalElements", is(1)));
 
         getClient(adminToken).perform(get("/api/discover/search/objects")
@@ -5836,6 +5889,12 @@ public class DiscoveryRestControllerIT extends AbstractControllerIntegrationTest
                                              SearchResultMatcher.match("workflow", "pooltask", "pooltasks"),
                                              SearchResultMatcher.match("workflow", "pooltask", "pooltasks")
                                              )))
+                         .andExpect(jsonPath("$._embedded.searchResult._embedded.objects", Matchers.containsInAnyOrder(
+                                 allOf(hasJsonPath("$._embedded.indexableObject._embedded.workflowitem",
+                                         is(WorkflowItemMatcher.matchItemWithTitle(null, "Metaphysics")))),
+                                 allOf(hasJsonPath("$._embedded.indexableObject._embedded.workflowitem",
+                                         is(WorkflowItemMatcher.matchItemWithTitle(null, "Test Metaphysics"))))
+                         )))
                          .andExpect(jsonPath("$._embedded.searchResult.page.totalElements", is(2)));
     }
 
@@ -5900,6 +5959,14 @@ public class DiscoveryRestControllerIT extends AbstractControllerIntegrationTest
                                              SearchResultMatcher.match("workflow", "pooltask", "pooltasks"),
                                              SearchResultMatcher.match("workflow", "pooltask", "pooltasks")
                                              )))
+                         .andExpect(jsonPath("$._embedded.searchResult._embedded.objects", Matchers.containsInAnyOrder(
+                                 allOf(hasJsonPath("$._embedded.indexableObject._embedded.workflowitem",
+                                         is(WorkflowItemMatcher.matchItemWithTitle(null, "Mathematical Theory")))),
+                                 allOf(hasJsonPath("$._embedded.indexableObject._embedded.workflowitem",
+                                         is(WorkflowItemMatcher.matchItemWithTitle(null, "Metaphysics")))),
+                                 allOf(hasJsonPath("$._embedded.indexableObject._embedded.workflowitem",
+                                         is(WorkflowItemMatcher.matchItemWithTitle(null, "Test Metaphysics"))))
+                         )))
                          .andExpect(jsonPath("$._embedded.searchResult.page.totalElements", is(3)));
     }
 
@@ -6871,4 +6938,59 @@ public class DiscoveryRestControllerIT extends AbstractControllerIntegrationTest
             .andExpect(jsonPath("$._links.self.href", containsString("/api/discover/search/objects")));
     }
 
+    @Test
+    public void discoverSearchObjectsFirstEscapeHTMLTagsBeforeApplyingHitHighlights() throws Exception {
+        context.turnOffAuthorisationSystem();
+        configurationService.setProperty("discovery.highlights.escape-html", true);
+        parentCommunity = CommunityBuilder.createCommunity(context)
+                                          .withName("Parent Community")
+                                          .build();
+
+        Collection col1 = CollectionBuilder.createCollection(context, parentCommunity)
+                                           .withName("Collection")
+                                           .build();
+
+        ItemBuilder.createItem(context, col1)
+                                .withTitle("This is a <a>test</a> title")
+                                .build();
+        context.restoreAuthSystemState();
+
+        // This test proves that the HTML tags that are in the original metadata, like <a>test</a>,
+        // are now escaped and should be returned like &lt;a&gt;test&lt;&#x2F;a&gt;
+        // Only after this happens should the hit highlights be applied
+        getClient().perform(get("/api/discover/search/objects")
+                                    .param("query", "title"))
+                             .andExpect(status().isOk())
+                             .andExpect(jsonPath(
+                                     "$._embedded.searchResult._embedded.objects[0].hitHighlights['dc.title']",
+                                     contains("This is a &lt;a&gt;test&lt;&#x2F;a&gt; <em>title</em>")));
+    }
+
+    @Test
+    public void discoverSearchObjectsDontEscapeHTMLTagsBeforeApplyingHitHighlights() throws Exception {
+        context.turnOffAuthorisationSystem();
+        configurationService.setProperty("discovery.highlights.escape-html", false);
+        parentCommunity = CommunityBuilder.createCommunity(context)
+            .withName("Parent Community")
+            .build();
+
+        Collection col1 = CollectionBuilder.createCollection(context, parentCommunity)
+            .withName("Collection")
+            .build();
+
+        ItemBuilder.createItem(context, col1)
+            .withTitle("This is a <a>test</a> title")
+            .build();
+        context.restoreAuthSystemState();
+
+        // This test proves that the HTML tags that are in the original metadata, like <a>test</a>,
+        // are not escaped and should be returned like <a>test</a>
+        // Only after this happens should the hit highlights be applied
+        getClient().perform(get("/api/discover/search/objects")
+                                .param("query", "title"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath(
+                "$._embedded.searchResult._embedded.objects[0].hitHighlights['dc.title']",
+                contains("This is a <a>test</a> <em>title</em>")));
+    }
 }
