@@ -300,6 +300,44 @@ public class MetadataBitstreamRestRepositoryIT extends AbstractControllerIntegra
     }
 
     @Test
+    public void findByHandleReturnsAndPreviewsOnlyTheRequestedPage() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Bitstream second;
+        try (InputStream is = getClass().getResourceAsStream("assetstore/logos.tgz")) {
+            second = BitstreamBuilder.createBitstream(context, publicItem, is)
+                    .withName("Second")
+                    .withMimeType("application/x-gtar")
+                    .build();
+        }
+        context.restoreAuthSystemState();
+
+        getClient().perform(get(METADATABITSTREAM_SEARCH_BY_HANDLE_ENDPOINT)
+                        .param("handle", publicItem.getHandle())
+                        .param("fileGrpType", "ORIGINAL")
+                        .param("page", "1")
+                        .param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$._embedded.metadatabitstreams[*].name", Matchers.contains("Second")))
+                .andExpect(jsonPath("$.page.totalElements", is(2)))
+                .andExpect(jsonPath("$.page.totalPages", is(2)))
+                .andExpect(jsonPath("$.page.number", is(1)));
+
+        assertTrue(previewContentService.hasPreview(context, second));
+        assertFalse(previewContentService.hasPreview(context, bts));
+    }
+
+    @Test
+    public void findByHandleReturnsAnEmptyPageAfterTheLastFile() throws Exception {
+        getClient().perform(get(METADATABITSTREAM_SEARCH_BY_HANDLE_ENDPOINT)
+                        .param("handle", publicItem.getHandle())
+                        .param("fileGrpType", "ORIGINAL")
+                        .param("page", "5"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$._embedded").doesNotExist())
+                .andExpect(jsonPath("$.page.totalElements", is(1)));
+    }
+
+    @Test
     public void findByHandleEmptyFileGrpType() throws Exception {
         getClient().perform(get(METADATABITSTREAM_SEARCH_BY_HANDLE_ENDPOINT)
                 .param("handle", publicItem.getHandle())
