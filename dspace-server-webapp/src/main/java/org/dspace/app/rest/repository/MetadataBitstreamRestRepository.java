@@ -25,6 +25,7 @@ import org.dspace.app.rest.exception.RESTAuthorizationException;
 import org.dspace.app.rest.exception.UnprocessableEntityException;
 import org.dspace.app.rest.model.MetadataBitstreamWrapperRest;
 import org.dspace.app.rest.model.wrapper.MetadataBitstreamWrapper;
+import org.dspace.app.rest.security.BitstreamMetadataReadPermissionEvaluatorPlugin;
 import org.dspace.authorize.AuthorizeException;
 import org.dspace.authorize.service.AuthorizeService;
 import org.dspace.content.Bitstream;
@@ -72,10 +73,14 @@ public class MetadataBitstreamRestRepository extends DSpaceRestRepository<Metada
     @Autowired
     AuthorizeService authorizeService;
 
+    @Autowired
+    private BitstreamMetadataReadPermissionEvaluatorPlugin metadataReadPermission;
+
     /**
      * List one page of the bitstreams of the item identified by the handle, with their preview content.
      * The caller needs READ on that item (401 for anonymous, 403 otherwise); the check runs before any preview
-     * content is generated or stored.
+     * content is generated or stored. Files whose metadata the caller cannot read are left out, by the same rule as in
+     * {@link BitstreamRestRepository#findOne}.
      */
     @SearchRestMethod(name = "byHandle")
     public Page<MetadataBitstreamWrapperRest> findByHandle(@Parameter(value = "handle", required = true) String handle,
@@ -114,14 +119,24 @@ public class MetadataBitstreamRestRepository extends DSpaceRestRepository<Metada
         }
         List<String> fileGrpTypes = (fileGrpType == null ? List.of() : Arrays.asList(fileGrpType.split(",")));
         List<Bundle> bundles = findEnabledBundles(fileGrpTypes, item);
+        if (!authorizeService.isAdmin(context, item)) {
+            // Files of older items can still have their own READ policies in these bundles
+            List<String> restricted = Arrays.asList(configurationService.getArrayProperty(
+                    "core.authorization.restricted-bundle", Constants.DEFAULT_RESTRICTED_BUNDLES));
+            bundles.removeIf(bundle -> restricted.contains(bundle.getName()));
+        }
         List<Bitstream> bitstreams = new ArrayList<>();
         for (Bundle bundle : bundles) {
             Thumbnail thumbnail = StringUtils.equals("THUMBNAIL", bundle.getName())
                     ? itemService.getThumbnail(context, item, false) : null;
-            if (Objects.nonNull(thumbnail)) {
-                bitstreams.add(thumbnail.getThumb());
-            } else {
-                bitstreams.addAll(bundle.getBitstreams());
+            List<Bitstream> candidates = Objects.nonNull(thumbnail) ? List.of(thumbnail.getThumb())
+                    : bundle.getBitstreams();
+            // READ on the item was checked above, so READ on the bundle is enough for all its files
+            boolean bundleReadable = authorizeService.authorizeActionBoolean(context, bundle, Constants.READ);
+            for (Bitstream bitstream : candidates) {
+                if (bundleReadable || metadataReadPermission.metadataReadPermissionOnBitstream(context, bitstream)) {
+                    bitstreams.add(bitstream);
+                }
             }
         }
 
