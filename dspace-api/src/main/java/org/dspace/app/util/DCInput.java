@@ -699,6 +699,9 @@ public class DCInput {
                         return false;
                     }
                 }
+                if (this.complexDefinition != null) {
+                    return this.complexDefinition.validate(value);
+                }
             } catch (PatternSyntaxException ex) {
                 log.error("Regex validation failed!  {}", ex.getMessage());
             }
@@ -837,6 +840,25 @@ public class DCInput {
 
         void setValuePairs(Map<String, List<String>> valuePairs) {
             this.valuePairs = valuePairs;
+        }
+
+        /**
+         * Check the parts of the value against the regex of their inputs. An empty part is valid.
+         */
+        boolean validate(String value) {
+            String[] parts = value.split(ComplexDefinitions.getSeparator());
+            int i = 0;
+            for (Map<String, String> input : inputs.values()) {
+                if (i == parts.length) {
+                    break;
+                }
+                String part = parts[i++];
+                Pattern pattern = RegexPatternUtils.computePattern(input.get("regex"));
+                if (pattern != null && StringUtils.isNotBlank(part) && !pattern.matcher(part).matches()) {
+                    return false;
+                }
+            }
+            return true;
         }
     }
 }

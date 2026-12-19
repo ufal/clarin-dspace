@@ -9,7 +9,9 @@ package org.dspace.app.util;
 
 import static org.hamcrest.CoreMatchers.equalTo;
 import static org.hamcrest.CoreMatchers.notNullValue;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThat;
+import static org.junit.Assert.assertTrue;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -100,6 +102,18 @@ public class DCInputTest extends AbstractUnitTest {
 
         assertThat("DCInputShouldReturnComplexDefinitionAsJSONString 0", this.dcInput.getComplexDefinitionJSONString(),
                 equalTo(complexDefinitionJSONString));
+    }
+
+    @Test
+    public void validateShouldCheckTheRegexOfEveryPart() throws Exception {
+        this.dcInput.getComplexDefinition().addInput(
+                Map.of("name", "email", "input-type", "text", "regex", "[^@]+@[^\\.@]+\\.[^@]+"));
+
+        assertTrue(this.dcInput.validate("Jana;Test;jana@example.org"));
+        assertFalse(this.dcInput.validate("Jana;Test;not-an-email"));
+        // an empty part is a matter of the required check
+        assertTrue(this.dcInput.validate("Jana;Test;"));
+        assertTrue(this.dcInput.validate("Jana"));
     }
 
 }
