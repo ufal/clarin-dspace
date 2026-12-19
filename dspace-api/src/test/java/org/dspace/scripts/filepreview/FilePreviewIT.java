@@ -17,6 +17,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.sql.SQLException;
 import java.util.List;
@@ -25,9 +26,11 @@ import org.dspace.AbstractIntegrationTestWithDatabase;
 import org.dspace.app.launcher.ScriptLauncher;
 import org.dspace.app.scripts.handler.impl.TestDSpaceRunnableHandler;
 import org.dspace.authorize.AuthorizeException;
+import org.dspace.builder.BitstreamBuilder;
 import org.dspace.builder.CollectionBuilder;
 import org.dspace.builder.CommunityBuilder;
 import org.dspace.builder.EPersonBuilder;
+import org.dspace.builder.ItemBuilder;
 import org.dspace.builder.WorkspaceItemBuilder;
 import org.dspace.content.Bitstream;
 import org.dspace.content.BitstreamFormat;
@@ -190,6 +193,31 @@ public class FilePreviewIT extends AbstractIntegrationTestWithDatabase {
         assertEquals(0, run);
         // There should be no errors or warnings
         checkNoError(testDSpaceRunnableHandler);
+    }
+
+    @Test
+    public void testFailedFileDoesNotStopTheOtherFiles() throws Exception {
+        context.turnOffAuthorisationSystem();
+        context.setCurrentUser(ePerson);
+        Item item2 = ItemBuilder.createItem(context, collection).build();
+        BitstreamFormat text = bitstreamFormatService.findByMIMEType(context, "text/plain");
+        // a file with the name of an archive is refused as a plain text
+        for (String name : List.of("first.txt", "refused.zip", "last.txt")) {
+            BitstreamBuilder.createBitstream(context, item2, new ByteArrayInputStream(name.getBytes()))
+                    .withName(name).build().setFormat(context, text);
+        }
+        context.commit();
+        context.restoreAuthSystemState();
+
+        TestDSpaceRunnableHandler testHandler = new TestDSpaceRunnableHandler();
+        String[] args = new String[] { "file-preview", "-e", admin.getEmail() };
+        assertEquals(0, ScriptLauncher.handleScript(args, ScriptLauncher.getConfig(kernelImpl), testHandler,
+                kernelImpl));
+
+        assertThat(testHandler.getErrorMessages(), hasItem(containsString("for bitstream with UUID")));
+        for (Bitstream b : context.reloadEntity(item2).getBundles("ORIGINAL").get(0).getBitstreams()) {
+            assertEquals(b.getName(), !"refused.zip".equals(b.getName()), previewContentService.hasPreview(context, b));
+        }
     }
 
     @Test

@@ -18,9 +18,6 @@ import java.io.OutputStream;
 import java.io.StringWriter;
 import java.io.UnsupportedEncodingException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.InvalidPathException;
-import java.nio.file.Paths;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -39,9 +36,11 @@ import javax.xml.stream.XMLStreamWriter;
 import org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry;
 import org.apache.commons.compress.archivers.sevenz.SevenZFile;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
-import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream;
 import org.apache.commons.compress.compressors.xz.XZCompressorInputStream;
+import org.apache.commons.io.input.BoundedInputStream;
+import org.apache.commons.io.input.BoundedReader;
+import org.apache.commons.lang3.StringUtils;
 import org.dspace.app.util.Util;
 import org.dspace.authorize.AuthorizeException;
 import org.dspace.authorize.MissingLicenseAgreementException;
@@ -81,6 +80,16 @@ public class PreviewContentServiceImpl implements PreviewContentService {
     // This constant is used to limit the length of the preview content stored in the database to prevent
     // the database from being overloaded with large amounts of data.
     private static final int MAX_PREVIEW_COUNT_LENGTH = 2000;
+    // HTML is not stored in the database, so its preview can be longer.
+    private static final int MAX_HTML_PREVIEW_LENGTH = 1_000_000;
+    // An archive is read until it unpacks to this multiple of its own size, or to the minimum for a small archive.
+    private static final int MAX_UNPACK_RATIO = 100;
+    private static final long MIN_UNPACK_LIMIT = 100L * 1024 * 1024;
+    // The memory for unpacking one archive. The highest xz level needs 65 MB.
+    private static final int MAX_UNPACK_MEMORY_KB = 256 * 1024;
+    // Entries nested deeper, or with a longer path, are left out of the preview.
+    private static final int MAX_PATH_DEPTH = 100;
+    private static final int MAX_PATH_LENGTH = 2000;
     // Initial capacity for the list of extracted file paths, set to 200 based on typical archive file counts.
     private static final int ESTIMATED_FILE_COUNT = 200;
 
@@ -325,23 +334,18 @@ public class PreviewContentServiceImpl implements PreviewContentService {
     }
 
     /**
-     * Adds a file path and its size to the list of file paths.
-     * If the path represents a directory, appends a "/" to the path.
+     * Adds the path and the size of a file in an archive to the list of file paths.
      * @param filePaths the list of file paths to add to
-     * @param path the file or directory path
-     * @param size the size of the file or directory
+     * @param path the file path
+     * @param size the size of the file
      */
     private void addFilePath(List<String> filePaths, String path, long size) {
-        try {
-            boolean isDir = Files.isDirectory(Paths.get(path));
-            StringBuilder sb = new StringBuilder(path.length() + 16);
-            sb.append(path);
-            sb.append(isDir ? "/|" : "|");
-            sb.append(size);
-            filePaths.add(sb.toString());
-        } catch (NullPointerException | InvalidPathException | SecurityException e) {
-            log.error(String.format("Failed to add file path. Path: '%s', Size: %d", path, size), e);
+        if (path == null || path.indexOf('\0') >= 0 || path.length() > MAX_PATH_LENGTH
+                || StringUtils.countMatches(path, '/') > MAX_PATH_DEPTH) {
+            log.debug("Archive entry left out of the preview: {}", StringUtils.abbreviate(path, 200));
+            return;
         }
+        filePaths.add(path + "|" + size);
     }
 
     /**
@@ -351,7 +355,7 @@ public class PreviewContentServiceImpl implements PreviewContentService {
      * @param bitstream Bitstream object
      */
     private void processTarGzipFile(List<String> filePaths, File file, Bitstream bitstream) {
-        try (TarArchiveInputStream tarInput = getTarGzipInputStream(file)) {
+        try (LimitedTarInputStream tarInput = getTarGzipInputStream(file)) {
             processTarFile(filePaths, tarInput);
         } catch (IOException ex) {
             log.warn("Error while processing file {}", bitstream.getName(), ex);
@@ -372,7 +376,8 @@ public class PreviewContentServiceImpl implements PreviewContentService {
             if (fileName.toLowerCase().endsWith(".tar.gz") || fileName.toLowerCase().endsWith(".tgz")) {
                 processTarGzipFile(filePaths, file, bitstream);
             } else {
-                try (InputStream is = new GzipCompressorInputStream(new FileInputStream(file))) {
+                try (InputStream is = limitUnpackedSize(
+                        new GzipCompressorInputStream(new FileInputStream(file)), file)) {
                     long fileSize = getUncompressedFileSize(is);
                     addFilePath(filePaths, getFileNameFromBitstream(fileName, ".gz"), fileSize);
                 } catch (IOException ex) {
@@ -394,13 +399,13 @@ public class PreviewContentServiceImpl implements PreviewContentService {
             logBitstreamNameIsNull();
         } else {
             if (fileName.toLowerCase().endsWith("tar.xz")) {
-                try (TarArchiveInputStream tarInput = getTarXzInputStream(file)) {
+                try (LimitedTarInputStream tarInput = getTarXzInputStream(file)) {
                     processTarFile(filePaths, tarInput);
                 } catch (IOException ex) {
                     log.warn("Error while processing file {}", fileName, ex);
                 }
             } else {
-                try (InputStream is = new XZCompressorInputStream(new FileInputStream(file))) {
+                try (InputStream is = getXzInputStream(file)) {
                     long fileSize = getUncompressedFileSize(is);
                     addFilePath(filePaths, getFileNameFromBitstream(fileName, ".xz"), fileSize);
                 } catch (IOException ex) {
@@ -417,9 +422,10 @@ public class PreviewContentServiceImpl implements PreviewContentService {
      * @param bitstream Bitstream object
      */
     private void process7zFile(List<String> filePaths, File file, Bitstream bitstream) {
-        try (SevenZFile sevenZFile = new SevenZFile(file)) {
-            SevenZArchiveEntry entry;
-            while ((entry = sevenZFile.getNextEntry()) != null) {
+        try (SevenZFile sevenZFile = SevenZFile.builder().setFile(file)
+                .setMaxMemoryLimitKiB(MAX_UNPACK_MEMORY_KB).get()) {
+            // The list of the entries is in the header, nothing has to be unpacked
+            for (SevenZArchiveEntry entry : sevenZFile.getEntries()) {
                 if (filePaths.size() >= maxPreviewCount) {
                     filePaths.add("... (too many files)");
                     break;
@@ -442,7 +448,7 @@ public class PreviewContentServiceImpl implements PreviewContentService {
      * @param bitstream Bitstream object
      */
     private void processTarFile(List<String> filePaths, File file, Bitstream bitstream) {
-        try (TarArchiveInputStream tarInput = getTarInputStream(file)) {
+        try (LimitedTarInputStream tarInput = getTarInputStream(file)) {
             processTarFile(filePaths, tarInput);
         } catch (IOException ex) {
             log.warn("Error while processing file {}", bitstream.getName(), ex);
@@ -553,17 +559,19 @@ public class PreviewContentServiceImpl implements PreviewContentService {
     }
 
     /**
-     * Read file content and return as String
+     * Read the beginning of the file and return it as String
      * @param file the file to read
-     * @param cutResult whether to limit the content length
+     * @param cutResult whether to limit the content length to the length of the database column
      * @return content of the file as a String
      * @throws IOException if an error occurs reading the file
      */
     private String getFileContent(File file, boolean cutResult) throws IOException {
         StringBuilder content = new StringBuilder();
+        // A line break can take two characters in the file and it takes one in the content
+        int maxCharsToRead = cutResult ? 2 * (MAX_PREVIEW_COUNT_LENGTH + 1) : MAX_HTML_PREVIEW_LENGTH;
 
-        try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
+        try (BufferedReader reader = new BufferedReader(new BoundedReader(
+                new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8), maxCharsToRead))) {
 
             String line;
             while ((line = reader.readLine()) != null) {
@@ -602,25 +610,43 @@ public class PreviewContentServiceImpl implements PreviewContentService {
         }
     }
 
-    private static TarArchiveInputStream getTarInputStream(File file) throws IOException {
+    private static LimitedTarInputStream getTarInputStream(File file) throws IOException {
         return getTarInputStream(new FileInputStream(file));
     }
 
-    private static TarArchiveInputStream getTarGzipInputStream(File file) throws IOException {
-        return getTarInputStream(new GzipCompressorInputStream(new FileInputStream(file)));
+    private static LimitedTarInputStream getTarGzipInputStream(File file) throws IOException {
+        return getTarInputStream(limitUnpackedSize(new GzipCompressorInputStream(new FileInputStream(file)), file));
     }
 
-    private static TarArchiveInputStream getTarXzInputStream(File file) throws IOException {
-        return getTarInputStream(new XZCompressorInputStream(new FileInputStream(file)));
+    private static LimitedTarInputStream getTarXzInputStream(File file) throws IOException {
+        return getTarInputStream(getXzInputStream(file));
     }
 
-    private static TarArchiveInputStream getTarInputStream(InputStream fis) {
-        return new TarArchiveInputStream(new BufferedInputStream(fis));
+    private static InputStream getXzInputStream(File file) throws IOException {
+        return limitUnpackedSize(
+                new XZCompressorInputStream(new FileInputStream(file), false, MAX_UNPACK_MEMORY_KB), file);
     }
 
-    private void processTarFile(List<String> filePaths, TarArchiveInputStream tarInput) throws IOException {
+    private static LimitedTarInputStream getTarInputStream(InputStream fis) {
+        return new LimitedTarInputStream(new BufferedInputStream(fis));
+    }
+
+    /**
+     * Limits how much of an archive is unpacked, by the size of the archive.
+     */
+    private static InputStream limitUnpackedSize(InputStream unpacked, File file) throws IOException {
+        return BoundedInputStream.builder()
+                .setInputStream(unpacked)
+                .setMaxCount(Math.max(MIN_UNPACK_LIMIT, file.length() * MAX_UNPACK_RATIO))
+                .setOnMaxCount((max, count) -> {
+                    throw new IOException("The archive unpacks to more than " + max + " bytes.");
+                })
+                .get();
+    }
+
+    private void processTarFile(List<String> filePaths, LimitedTarInputStream tarInput) throws IOException {
         TarArchiveEntry entry;
-        while ((entry = tarInput.getNextTarEntry()) != null) {
+        while ((entry = tarInput.nextEntry()) != null) {
             if (filePaths.size() >= maxPreviewCount) {
                 filePaths.add("... (too many files)");
                 break;

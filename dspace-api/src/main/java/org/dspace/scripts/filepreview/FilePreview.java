@@ -16,6 +16,7 @@ import javax.naming.AuthenticationException;
 
 import org.apache.commons.cli.ParseException;
 import org.apache.commons.lang3.StringUtils;
+import org.dspace.authorize.AuthorizeException;
 import org.dspace.content.Bitstream;
 import org.dspace.content.Bundle;
 import org.dspace.content.Item;
@@ -115,7 +116,10 @@ public class FilePreview extends DSpaceRunnable<FilePreviewConfiguration> {
                     Item item = items.next();
                     try {
                         generateItemFilePreviews(context, item.getID());
+                        // Keep the previews generated so far even if a later item stops the script
+                        context.commit();
                     } catch (Exception e) {
+                        context.rollback();
                         handler.logError("Error while generating preview for item with UUID: " + item.getID());
                         handler.logError(e.getMessage());
                     }
@@ -164,7 +168,17 @@ public class FilePreview extends DSpaceRunnable<FilePreviewConfiguration> {
                     }
                 }
 
-                List<FileInfo> fileInfos = previewContentService.getFilePreviewContent(context, bitstream);
+                List<FileInfo> fileInfos;
+                try {
+                    fileInfos = previewContentService.getFilePreviewContent(context, bitstream);
+                } catch (SQLException | AuthorizeException e) {
+                    throw e;
+                } catch (Exception e) {
+                    // The other files of the item still get their previews
+                    handler.logError("Error while generating preview for bitstream with UUID: " + bitstream.getID());
+                    handler.logError(e.getMessage());
+                    continue;
+                }
                 // Do not store HTML content in the database because it could be longer than the limit
                 // of the database column
                 if (StringUtils.equals("text/html", bitstream.getFormat(context).getMIMEType())) {
