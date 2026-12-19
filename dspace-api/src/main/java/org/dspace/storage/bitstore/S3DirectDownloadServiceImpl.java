@@ -7,11 +7,13 @@
  */
 package org.dspace.storage.bitstore;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
 import java.time.Duration;
+import java.util.concurrent.CompletionException;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
@@ -22,10 +24,14 @@ import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.exception.SdkClientException;
+import software.amazon.awssdk.http.HttpStatusCode;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.regions.providers.DefaultAwsRegionProviderChain;
+import software.amazon.awssdk.services.s3.S3AsyncClient;
 import software.amazon.awssdk.services.s3.S3Configuration;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
+import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
+import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
 
@@ -72,6 +78,13 @@ public class S3DirectDownloadServiceImpl implements S3DirectDownloadService {
                     + " seconds; a presigned URL is valid for at least 1 second and at most 7 days");
         }
 
+        // Verify object exists before generating URL
+        if (!doesObjectExist(bucket, key)) {
+            log.error("Cannot generate presigned URL, object does not exist or cannot be checked: bucket={}, key={}",
+                    bucket, key);
+            throw new IllegalArgumentException("Requested S3 object does not exist or cannot be checked");
+        }
+
         // The caller passes the disposition it would have served itself, so that redirecting to S3 does not
         // silently turn an inline preview into a download; falling back to `attachment` is the safe default.
         // S3 sends this header, not Tomcat, so control characters are replaced with spaces here.
@@ -95,6 +108,44 @@ public class S3DirectDownloadServiceImpl implements S3DirectDownloadService {
             log.error("Failed to generate presigned URL for bucket: {}, key: {}", bucket, key, e);
             throw new IllegalStateException("Failed to generate presigned URL", e);
         }
+    }
+
+    /**
+     * Whether the object is really there. A URL we cannot verify is never signed.
+     * A 403, an expired credential or a timeout is a misconfiguration the operator has to see, not a missing
+     * object, so it is logged at ERROR rather than DEBUG.
+     */
+    private boolean doesObjectExist(String bucket, String key) {
+        try {
+            getS3Client().headObject(r -> r.bucket(bucket).key(key)).join();
+            return true;
+        } catch (CompletionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof NoSuchKeyException
+                    || (cause instanceof S3Exception
+                        && ((S3Exception) cause).statusCode() == HttpStatusCode.NOT_FOUND)) {
+                log.debug("headObject(bucket={}, key={}): object not found", bucket, key);
+            } else {
+                log.error("headObject(bucket={}, key={}) failed for a reason other than a missing object; "
+                        + "refusing to sign a URL", bucket, key, cause);
+            }
+            return false;
+        } catch (Exception e) {
+            log.error("headObject(bucket={}, key={}) failed; refusing to sign a URL", bucket, key, e);
+            return false;
+        }
+    }
+
+    /** The client of the assetstore. It is null only when the assetstore did not start, so try to start it again. */
+    private S3AsyncClient getS3Client() throws IOException {
+        if (s3BitStoreService.s3AsyncClient == null) {
+            s3BitStoreService.init();
+        }
+        if (s3BitStoreService.s3AsyncClient == null) {
+            throw new IllegalStateException("S3 client was not initialized after calling init() "
+                    + "on S3BitStoreService.");
+        }
+        return s3BitStoreService.s3AsyncClient;
     }
 
     /**

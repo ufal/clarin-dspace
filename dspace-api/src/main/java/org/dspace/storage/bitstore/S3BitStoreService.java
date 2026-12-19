@@ -114,7 +114,7 @@ public class S3BitStoreService extends BaseBitStoreService {
     /**
      * S3 service
      */
-    private S3AsyncClient s3AsyncClient = null;
+    protected S3AsyncClient s3AsyncClient = null;
 
     private static final ConfigurationService configurationService
             = DSpaceServicesFactory.getInstance().getConfigurationService();

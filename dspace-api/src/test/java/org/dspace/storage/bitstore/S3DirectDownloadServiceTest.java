@@ -12,6 +12,9 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.net.URI;
@@ -19,12 +22,19 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 import org.dspace.AbstractDSpaceTest;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Mock;
+import org.springframework.test.util.ReflectionTestUtils;
 import software.amazon.awssdk.core.SdkSystemSetting;
+import software.amazon.awssdk.services.s3.S3AsyncClient;
+import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
+import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
+import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
 
@@ -45,11 +55,19 @@ public class S3DirectDownloadServiceTest extends AbstractDSpaceTest {
 
     @Mock
     private S3BitStoreService s3BitStoreService;
+    @Mock
+    private S3AsyncClient s3AsyncClient;
+    @Mock
+    private S3Presigner unusedPresigner;
 
     private S3DirectDownloadServiceImpl s3DirectDownloadService;
 
     @Before
+    @SuppressWarnings("unchecked")
     public void setUp() {
+        when(s3AsyncClient.headObject(any(Consumer.class)))
+                .thenReturn(CompletableFuture.completedFuture(HeadObjectResponse.builder().build()));
+        ReflectionTestUtils.setField(s3BitStoreService, "s3AsyncClient", s3AsyncClient);
         when(s3BitStoreService.getAwsAccessKey()).thenReturn("test-access-key");
         when(s3BitStoreService.getAwsSecretKey()).thenReturn("test-secret-key");
         when(s3BitStoreService.getAwsRegionName()).thenReturn("eu-central-1");
@@ -227,6 +245,41 @@ public class S3DirectDownloadServiceTest extends AbstractDSpaceTest {
         s3DirectDownloadService.setS3Presigner(failing);
 
         s3DirectDownloadService.generatePresignedUrl(BUCKET, KEY, EXPIRATION_SECONDS, "myfile.txt");
+    }
+
+    @Test
+    public void missingObjectIsNotSigned() {
+        assertNotSigned(NoSuchKeyException.builder().statusCode(404).build());
+    }
+
+    @Test
+    public void objectThatCannotBeCheckedIsNotSigned() {
+        assertNotSigned(S3Exception.builder().statusCode(403).build());
+    }
+
+    // The assetstore has no client when it did not start
+    @Test
+    public void startsTheAssetstoreClientWhenItIsMissing() throws Exception {
+        ReflectionTestUtils.setField(s3BitStoreService, "s3AsyncClient", null);
+        doAnswer(invocation -> {
+            ReflectionTestUtils.setField(s3BitStoreService, "s3AsyncClient", s3AsyncClient);
+            return null;
+        }).when(s3BitStoreService).init();
+
+        URI url = URI.create(
+                s3DirectDownloadService.generatePresignedUrl(BUCKET, KEY, EXPIRATION_SECONDS, "myfile.txt"));
+
+        assertEquals("/" + BUCKET + "/" + KEY, url.getPath());
+    }
+
+    @SuppressWarnings("unchecked")
+    private void assertNotSigned(Throwable answer) {
+        when(s3AsyncClient.headObject(any(Consumer.class))).thenReturn(CompletableFuture.failedFuture(answer));
+        s3DirectDownloadService.setS3Presigner(unusedPresigner);
+
+        assertThrows(IllegalArgumentException.class,
+                () -> s3DirectDownloadService.generatePresignedUrl(BUCKET, KEY, EXPIRATION_SECONDS, "myfile.txt"));
+        verify(unusedPresigner, never()).presignGetObject(any(GetObjectPresignRequest.class));
     }
 
     /** Signing region of the credential scope: {@code <key>/<date>/<region>/s3/aws4_request}. */
