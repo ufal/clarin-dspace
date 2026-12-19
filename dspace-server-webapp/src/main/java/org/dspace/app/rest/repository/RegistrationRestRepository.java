@@ -144,51 +144,65 @@ public class RegistrationRestRepository extends DSpaceRestRepository<Registratio
             log.error("Something went wrong retrieving EPerson for email: " +
                 org.dspace.core.Utils.maskEmail(registrationRest.getEmail()), e);
         }
-        if (eperson != null && accountType.equalsIgnoreCase(TYPE_FORGOT)) {
-            try {
-                if (!AuthorizeUtil.authorizeForgotPassword()) {
-                    throw new AccessDeniedException("Password reset is not allowed!");
-                }
-                if (!AuthorizeUtil.authorizeUpdatePassword(context, eperson.getEmail())) {
-                    throw new DSpaceBadRequestException("Password cannot be updated for the given EPerson with email: "
-                                                            + eperson.getEmail());
-                }
-                accountService.sendForgotPasswordInfo(context, registrationRest.getEmail());
-            } catch (SQLException | IOException | MessagingException | AuthorizeException e) {
-                log.error("Something went wrong with sending forgot password info email: "
-                              + org.dspace.core.Utils.maskEmail(registrationRest.getEmail()), e);
+        if (accountType.equalsIgnoreCase(TYPE_FORGOT)) {
+            if (!AuthorizeUtil.authorizeForgotPassword()) {
+                throw new AccessDeniedException("Password reset is not allowed!");
             }
-        } else if (accountType.equalsIgnoreCase(TYPE_REGISTER)) {
+            resetPassword(context, eperson);
+        } else {
+            checkRegistrationAllowed(context, request, registrationRest.getEmail());
             if (eperson == null) {
-                try {
-                    String email = registrationRest.getEmail();
-                    if (!AuthorizeUtil.authorizeNewAccountRegistration(context, request)) {
-                        throw new AccessDeniedException(
-                                "Registration is disabled, you are not authorized to create a new Authorization");
-                    }
-
-                    if (!authenticationService.canSelfRegister(context, request, registrationRest.getEmail())) {
-                        throw new UnprocessableEntityException(
-                                String.format("Registration is not allowed with email address" +
-                                        " %s", email));
-                    }
-
-                    accountService.sendRegistrationInfo(context, registrationRest.getEmail());
-                } catch (SQLException | IOException | MessagingException | AuthorizeException e) {
-                    log.error("Something went wrong with sending registration info email: "
-                            + org.dspace.core.Utils.maskEmail(registrationRest.getEmail()), e);
-                }
+                registerEperson(context, registrationRest.getEmail());
             } else {
                 // if an eperson with this email already exists then send "forgot password" email instead
-                try {
-                    accountService.sendForgotPasswordInfo(context, registrationRest.getEmail());
-                }  catch (SQLException | IOException | MessagingException | AuthorizeException e) {
-                    log.error("Something went wrong with sending forgot password info email: "
-                            + org.dspace.core.Utils.maskEmail(registrationRest.getEmail()), e);
-                }
+                resetPassword(context, eperson);
             }
         }
         return null;
+    }
+
+    /**
+     * Refuse the request when nobody, or nobody with this e-mail address, may register.
+     */
+    private void checkRegistrationAllowed(Context context, HttpServletRequest request, String email) {
+        try {
+            if (!AuthorizeUtil.authorizeNewAccountRegistration(context, request)) {
+                throw new AccessDeniedException(
+                        "Registration is disabled, you are not authorized to create a new Authorization");
+            }
+            if (!authenticationService.canSelfRegister(context, request, email)) {
+                throw new UnprocessableEntityException(
+                        String.format("Registration is not allowed with email address %s", email));
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException(e.getMessage(), e);
+        }
+    }
+
+    private void registerEperson(Context context, String email) {
+        try {
+            accountService.sendRegistrationInfo(context, email);
+        } catch (SQLException | IOException | MessagingException | AuthorizeException e) {
+            log.error("Something went wrong with sending registration info email: "
+                    + org.dspace.core.Utils.maskEmail(email), e);
+        }
+    }
+
+    /**
+     * Send the password reset e-mail, but only to an account whose password can be changed.
+     */
+    private void resetPassword(Context context, EPerson eperson) {
+        if (eperson == null || !AuthorizeUtil.authorizeForgotPassword()
+                || !AuthorizeUtil.authorizeUpdatePassword(context, eperson.getEmail())) {
+            log.info("No password reset e-mail is sent, the password of the account cannot be reset");
+            return;
+        }
+        try {
+            accountService.sendForgotPasswordInfo(context, eperson.getEmail());
+        } catch (SQLException | IOException | MessagingException | AuthorizeException e) {
+            log.error("Something went wrong with sending forgot password info email: "
+                    + org.dspace.core.Utils.maskEmail(eperson.getEmail()), e);
+        }
     }
 
     /**

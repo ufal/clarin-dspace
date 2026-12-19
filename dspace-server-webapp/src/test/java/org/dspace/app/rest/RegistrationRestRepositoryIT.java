@@ -66,6 +66,7 @@ import org.mockito.ArgumentMatchers;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.web.servlet.ResultActions;
 
 public class RegistrationRestRepositoryIT extends AbstractControllerIntegrationTest {
 
@@ -393,6 +394,61 @@ public class RegistrationRestRepositoryIT extends AbstractControllerIntegrationT
                 registrationDataDAO.delete(context, registrationData);
             }
         }
+    }
+
+    @Test
+    public void disabledRegistrationIsRefusedForEveryEmail() throws Exception {
+        configurationService.setProperty("user.registration", false);
+
+        postRegistration(TYPE_REGISTER, eperson.getEmail()).andExpect(status().isUnauthorized());
+        postRegistration(TYPE_REGISTER, "unknown@example.com").andExpect(status().isUnauthorized());
+
+        assertEquals(0, registrationDataDAO.findAll(context, RegistrationData.class).size());
+    }
+
+    @Test
+    public void notAllowedDomainIsRefusedForEveryEmail() throws Exception {
+        configurationService.setProperty("authentication-password.domain.valid", "test.com");
+
+        postRegistration(TYPE_REGISTER, eperson.getEmail()).andExpect(status().isUnprocessableEntity());
+        postRegistration(TYPE_REGISTER, "unknown@example.com").andExpect(status().isUnprocessableEntity());
+    }
+
+    @Test
+    public void accountWithoutPasswordLoginGetsNoEmail() throws Exception {
+        context.turnOffAuthorisationSystem();
+        EPerson federated = EPersonBuilder.createEPerson(context)
+                .withEmail("federated@example.com")
+                .withCanLogin(false)
+                .build();
+        context.restoreAuthSystemState();
+
+        postRegistration(TYPE_FORGOT, federated.getEmail()).andExpect(status().isCreated());
+        postRegistration(TYPE_FORGOT, "unknown@example.com").andExpect(status().isCreated());
+        postRegistration(TYPE_REGISTER, federated.getEmail()).andExpect(status().isCreated());
+
+        assertEquals(0, registrationDataDAO.findAll(context, RegistrationData.class).size());
+    }
+
+    @Test
+    public void disabledPasswordResetSendsNoEmail() throws Exception {
+        configurationService.setProperty("user.forgot-password", false);
+
+        postRegistration(TYPE_FORGOT, eperson.getEmail()).andExpect(status().isUnauthorized());
+        postRegistration(TYPE_FORGOT, "unknown@example.com").andExpect(status().isUnauthorized());
+        // registering with the address of an existing account must not send the reset e-mail either
+        postRegistration(TYPE_REGISTER, eperson.getEmail()).andExpect(status().isCreated());
+
+        assertEquals(0, registrationDataDAO.findAll(context, RegistrationData.class).size());
+    }
+
+    private ResultActions postRegistration(String type, String email) throws Exception {
+        RegistrationRest registrationRest = new RegistrationRest();
+        registrationRest.setEmail(email);
+        return getClient().perform(post("/api/eperson/registrations")
+                .param(TYPE_QUERY_PARAM, type)
+                .content(mapper.writeValueAsBytes(registrationRest))
+                .contentType(contentType));
     }
 
     @Test

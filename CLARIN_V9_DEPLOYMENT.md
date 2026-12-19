@@ -211,6 +211,8 @@ The v7 wiki block does not work here. It uses `listen 80`, sets no `Host` header
 server-side rendering), has no upload limit and does not forward the scheme. Use a full block:
 
 ```nginx
+limit_req_zone $binary_remote_addr zone=registrations:1m rate=5r/m;
+
 server {
     listen 443 ssl;
     server_name repo.example.org;
@@ -236,6 +238,17 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_request_buffering off;
+        proxy_pass http://127.0.0.1:8085;
+    }
+
+    # Registration and password reset send an e-mail for each request.
+    location = /server/api/eperson/registrations {
+        limit_req zone=registrations burst=5 nodelay;
+        limit_req_status 429;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
         proxy_pass http://127.0.0.1:8085;
     }
 
