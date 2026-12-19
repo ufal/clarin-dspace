@@ -15,9 +15,11 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.text.Normalizer;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import java.util.zip.Deflater;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -83,6 +85,8 @@ public class MetadataBitstreamController {
     /**
      * Download all Item's bitstreams as single ZIP file.
      * The {@code handleId} must identify the item {@code uuid}; otherwise the request is refused with 422.
+     * So is an item whose files are together larger than {@code download.all.limit.max.file.size}.
+     * HEAD returns the headers only.
      */
     @PreAuthorize("hasPermission(#uuid, 'ITEM', 'READ')")
     @RequestMapping( method = {RequestMethod.GET, RequestMethod.HEAD}, value = "allzip")
@@ -120,14 +124,23 @@ public class MetadataBitstreamController {
         List<Bundle> bundles = item.getBundles("ORIGINAL");
         // Refuse before the headers go out: once the zip stream is open, an AuthorizeException
         // can no longer become a 401/403 response.
+        long totalSize = 0;
         for (Bundle original : bundles) {
             for (Bitstream bitstream : original.getBitstreams()) {
                 authorizeService.authorizeAction(context, bitstream, Constants.READ);
+                totalSize += bitstream.getSizeBytes();
             }
+        }
+        long maxSize = configurationService.getLongProperty("download.all.limit.max.file.size", Long.MAX_VALUE);
+        if (totalSize > maxSize) {
+            throw new UnprocessableEntityException("The files of the item " + uuid + " are too large for one ZIP file");
         }
         name = item.getName() + ".zip";
         response.setHeader(HttpHeaders.CONTENT_DISPOSITION, buildContentDisposition(name));
         response.setContentType("application/zip");
+        if (RequestMethod.HEAD.name().equals(request.getMethod())) {
+            return;
+        }
 
         ZipArchiveOutputStream zip = new ZipArchiveOutputStream(response.getOutputStream());
         zip.setCreateUnicodeExtraFields(ZipArchiveOutputStream.UnicodeExtraFieldPolicy.ALWAYS);
@@ -135,8 +148,7 @@ public class MetadataBitstreamController {
         for (Bundle original : bundles) {
             List<Bitstream> bss = original.getBitstreams();
             for (Bitstream bitstream : bss) {
-                String filename = bitstream.getName();
-                ZipArchiveEntry ze = new ZipArchiveEntry(filename);
+                ZipArchiveEntry ze = new ZipArchiveEntry(getZipEntryName(bitstream));
                 zip.putArchiveEntry(ze);
                 // Get content of the bitstream
                 // Retrieve method authorize bitstream download action.
@@ -152,6 +164,17 @@ public class MetadataBitstreamController {
         }
         zip.close();
         response.getOutputStream().flush();
+    }
+
+    /**
+     * The name of the file in the ZIP: a relative path without {@code ..} and without a drive.
+     */
+    private String getZipEntryName(Bitstream bitstream) {
+        String name = Arrays.stream(StringUtils.defaultString(bitstream.getName()).split("[/\\\\]"))
+                .map(part -> part.replaceFirst("^([A-Za-z]:)+", ""))
+                .filter(part -> !StringUtils.equalsAny(part.trim(), "", ".", ".."))
+                .collect(Collectors.joining("/"));
+        return name.isEmpty() ? bitstream.getID().toString() : name;
     }
 
     /**

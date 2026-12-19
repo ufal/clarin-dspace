@@ -10,11 +10,17 @@ package org.dspace.app.rest;
 import static com.jayway.jsonpath.matchers.JsonPathMatchers.hasJsonPath;
 import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.is;
+import static org.junit.Assert.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import org.dspace.app.rest.repository.SuggestionRestController;
 import org.dspace.app.rest.test.AbstractControllerIntegrationTest;
 import org.dspace.builder.CollectionBuilder;
 import org.dspace.builder.CommunityBuilder;
@@ -24,6 +30,8 @@ import org.dspace.content.Item;
 import org.hamcrest.Matchers;
 import org.junit.Before;
 import org.junit.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.util.ReflectionTestUtils;
 
 /**
  * Integration test for the {@link org.dspace.app.rest.repository.SuggestionRestController}
@@ -31,6 +39,9 @@ import org.junit.Test;
  * @author Milan Majchrak (dspace at dataquest.sk)
  */
 public class SuggestionRestControllerIT extends AbstractControllerIntegrationTest {
+
+    @Autowired
+    private SuggestionRestController suggestionRestController;
 
     private Item publicItem;
     private Collection col;
@@ -110,6 +121,23 @@ public class SuggestionRestControllerIT extends AbstractControllerIntegrationTes
                                 hasJsonPath("$.value", is(LANGUAGE_SEARCH_VALUE_VALUE)),
                                 hasJsonPath("$.type", is("vocabularyEntry"))
                         ))));
+    }
+
+    /**
+     * A query after the file name is ignored, so that every request uses the one loaded copy of the JSON file
+     */
+    @Test
+    public void testSearchByLanguageFromJson_queryIsIgnored() throws Exception {
+        String userToken = getAuthToken(eperson.getEmail(), password);
+        for (String query : List.of("?query=a", "?query=b")) {
+            getClient(userToken).perform(get("/api/suggestions")
+                            .param("autocompleteCustom", "json_static-iso_langs.json" + query)
+                            .param("searchValue", LANGUAGE_SEARCH_VALUE_KEY))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.page.totalElements", is(1)));
+        }
+        assertEquals(Set.of("iso_langs.json"), ((Map<?, ?>) ReflectionTestUtils.getField(suggestionRestController,
+                "jsonSuggestions")).keySet());
     }
 
     /**

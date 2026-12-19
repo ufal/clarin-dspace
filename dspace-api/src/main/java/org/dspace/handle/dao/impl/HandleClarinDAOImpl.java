@@ -46,6 +46,17 @@ public class HandleClarinDAOImpl extends AbstractHibernateDAO<Handle> implements
     private static final Logger log = org.apache.logging.log4j.LogManager.getLogger(HandleClarinDAOImpl.class);
 
     @Override
+    public List<Handle> findByUrlContaining(Context context, String text) throws SQLException {
+        CriteriaBuilder criteriaBuilder = getCriteriaBuilder(context);
+        CriteriaQuery<Handle> criteriaQuery = getCriteriaQuery(criteriaBuilder, Handle.class);
+        Root<Handle> handleRoot = criteriaQuery.from(Handle.class);
+        criteriaQuery.select(handleRoot);
+        criteriaQuery.where(criteriaBuilder.like(handleRoot.get(Handle_.url), "%" + text + "%"));
+        criteriaQuery.orderBy(criteriaBuilder.asc(handleRoot.get(Handle_.id)));
+        return list(context, criteriaQuery, false, Handle.class, -1, -1);
+    }
+
+    @Override
     public List<Handle> findAll(Context context, String sortingColumnDef)
             throws SQLException {
         CriteriaBuilder criteriaBuilder = getCriteriaBuilder(context);

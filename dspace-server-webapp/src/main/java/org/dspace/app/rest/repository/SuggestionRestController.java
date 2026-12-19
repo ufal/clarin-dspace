@@ -10,11 +10,11 @@ package org.dspace.app.rest.repository;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 
@@ -95,10 +95,10 @@ public class SuggestionRestController extends AbstractDSpaceRestRepository {
     private ConfigurationService configurationService;
 
     /**
-     * Map that contains loaded JSON suggestions. The key is the autocompleteCustom parameter and the value is the
+     * Map that contains loaded JSON suggestions. The key is the name of an allowed JSON file and the value is the
      * loaded JSON data. The JSON data is loaded only once and stored in the map for further use.
      */
-    Map<String, JsonNode> jsonSuggestions = new HashMap<>();
+    Map<String, JsonNode> jsonSuggestions = new ConcurrentHashMap<>();
 
     /**
      * Returns a list of VocabularyEntryRest objects that contain values that contain searchValue.
@@ -125,7 +125,9 @@ public class SuggestionRestController extends AbstractDSpaceRestRepository {
         List<VocabularyEntryRest> results;
         // Load suggestions from the specific source (Solr or JSON)
         if (autocompleteCustom.startsWith(AUTOCOMPLETE_CUSTOM_JSON_PREFIX)) {
-            results = getSuggestions(autocompleteCustom, searchValue, AUTOCOMPLETE_CUSTOM_JSON_PREFIX);
+            // A JSON file has no query part: use only the allowed name, it is the file path and the cache key
+            results = getSuggestions(updateAutocompleteAndQuery(autocompleteCustom, null), searchValue,
+                    AUTOCOMPLETE_CUSTOM_JSON_PREFIX);
         } else if (autocompleteCustom.startsWith(AUTOCOMPLETE_CUSTOM_SOLR_PREFIX)) {
             results = getSuggestions(autocompleteCustom, searchValue, AUTOCOMPLETE_CUSTOM_SOLR_PREFIX);
         } else {

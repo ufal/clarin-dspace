@@ -24,6 +24,14 @@ import org.dspace.handle.Handle;
 public interface HandleClarinDAO {
 
     /**
+     * Find all Handles whose url contains the given text
+     * @param context DSpace context object
+     * @param text text to look for, without the wildcards `%` and `_`
+     * @return List of Handles
+     */
+    List<Handle> findByUrlContaining(Context context, String text) throws SQLException;
+
+    /**
      * Find all Handles following the sorting options
      * @param context DSpace context object
      * @param sortingColumn sorting option in the specific format e.g. `handle:123456789/111`

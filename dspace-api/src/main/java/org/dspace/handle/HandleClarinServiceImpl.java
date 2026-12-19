@@ -15,7 +15,6 @@ import java.util.Date;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.time.DateFormatUtils;
@@ -437,12 +436,7 @@ public class HandleClarinServiceImpl implements HandleClarinService {
     @Override
     public List<Handle> findAllExternalHandles(Context context) throws SQLException {
         // fetch all handles which contains `@magicLindat` string from the DB
-        return handleDAO.findAll(context, Handle.class)
-                .stream()
-                .filter(handle -> Objects.nonNull(handle))
-                .filter(handle -> Objects.nonNull(handle.getUrl()))
-                .filter(handle -> handle.getUrl().contains(MAGIC_BEAN))
-                .collect(Collectors.toList());
+        return handleClarinDAO.findByUrlContaining(context, MAGIC_BEAN);
     }
 
     @Override

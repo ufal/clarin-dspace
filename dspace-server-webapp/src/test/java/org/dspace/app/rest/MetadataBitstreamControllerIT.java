@@ -11,6 +11,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.springframework.test.web.servlet.setup.MockMvcBuilders.webAppContextSetup;
@@ -20,6 +22,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -54,6 +57,7 @@ import org.dspace.content.service.clarin.ClarinLicenseService;
 import org.dspace.eperson.EPerson;
 import org.dspace.eperson.Group;
 import org.dspace.eperson.service.GroupService;
+import org.dspace.services.ConfigurationService;
 import org.junit.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.web.servlet.support.ErrorPageFilter;
@@ -76,6 +80,8 @@ public class MetadataBitstreamControllerIT extends AbstractControllerIntegration
     AuthorizeService authorizeService;
     @Autowired
     GroupService groupService;
+    @Autowired
+    private ConfigurationService configurationService;
     @Autowired
     private ClarinLicenseService clarinLicenseService;
     @Autowired
@@ -139,6 +145,56 @@ public class MetadataBitstreamControllerIT extends AbstractControllerIntegration
         assertEquals(1, entryCount);
         assertEquals(Set.of(bts.getName()), entries.keySet());
         assertEquals(BITSTREAM_CONTENT, entries.get(bts.getName()));
+    }
+
+    @Test
+    public void headOfAllZipReturnsOnlyTheHeaders() throws Exception {
+        getClient().perform(head(METADATABITSTREAM_ENDPOINT + "/" + publicItem.getID() + "/" + ALL_ZIP_PATH)
+                        .param(HANDLE_PARAM, publicItem.getHandle()))
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith("application/zip"))
+                .andExpect(header().exists(HttpHeaders.CONTENT_DISPOSITION))
+                .andExpect(content().string(""));
+    }
+
+    @Test
+    public void downloadAllZipIsRefusedOverTheSizeLimit() throws Exception {
+        configurationService.setProperty("download.all.limit.max.file.size", BITSTREAM_CONTENT.length() - 1);
+        getClient().perform(get(METADATABITSTREAM_ENDPOINT + "/" + publicItem.getID() + "/" + ALL_ZIP_PATH)
+                        .param(HANDLE_PARAM, publicItem.getHandle()))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(header().doesNotExist(HttpHeaders.CONTENT_DISPOSITION));
+
+        configurationService.setProperty("download.all.limit.max.file.size", BITSTREAM_CONTENT.length());
+        getClient().perform(get(METADATABITSTREAM_ENDPOINT + "/" + publicItem.getID() + "/" + ALL_ZIP_PATH)
+                        .param(HANDLE_PARAM, publicItem.getHandle()))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    public void allZipEntryNamesAreRelativePaths() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Item item = ItemBuilder.createItem(context, col).withTitle("Names").build();
+        for (String name : List.of("../../up.txt", "/root.txt", "..\\win.txt", "C:\\drive.txt", "C:name.txt",
+                "data/a..b.txt")) {
+            BitstreamBuilder.createBitstream(context, item, IOUtils.toInputStream(name, StandardCharsets.UTF_8))
+                    .withName(name)
+                    .build();
+        }
+        context.restoreAuthSystemState();
+
+        byte[] zipBytes = getClient().perform(get(METADATABITSTREAM_ENDPOINT + "/" + item.getID() +
+                        "/" + ALL_ZIP_PATH).param(HANDLE_PARAM, item.getHandle()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsByteArray();
+
+        Set<String> names = new HashSet<>();
+        try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(zipBytes))) {
+            for (ZipEntry entry = zis.getNextEntry(); entry != null; entry = zis.getNextEntry()) {
+                names.add(entry.getName());
+            }
+        }
+        assertEquals(Set.of("up.txt", "root.txt", "win.txt", "drive.txt", "name.txt", "data/a..b.txt"), names);
     }
 
     @Test
