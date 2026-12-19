@@ -283,6 +283,13 @@ The v7 dump lists CLARIN 7.6 migrations that v9 does not have. Flyway refuses to
 (`.github/workflows/deploy.yml` in `dspace-angular`, `dtq-dev-9-base`). Run them from the
 `dspace-angular` folder with `DC` set as in step 2.
 
+Two handles must not differ only in case, a migration adds a unique index for that. Run this on the v7 database
+first. If it returns rows, remove one handle of each pair, otherwise the migration stops:
+
+```sql
+SELECT upper(handle), count(*) FROM handle GROUP BY 1 HAVING count(*) > 1;
+```
+
 On the v7 instance, make the dump:
 
 ```sh
