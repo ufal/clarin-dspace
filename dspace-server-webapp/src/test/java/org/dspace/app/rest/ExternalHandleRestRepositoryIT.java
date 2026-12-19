@@ -476,6 +476,14 @@ public class ExternalHandleRestRepositoryIT extends AbstractControllerIntegratio
     }
 
     @Test
+    public void invalidRequestGetsTheWholeMessage() throws Exception {
+        postHandle("ftp://lindat.cz/x", "title", TEST_EMAIL)
+                .andExpect(status().isBadRequest())
+                .andExpect(content().string(containsString(
+                        "supplied the title, the email and the url is not blacklisted.")));
+    }
+
+    @Test
     public void createRejectsMagicDelimiterInMetadata() throws Exception {
         // the resolver reads the destination after the 9th delimiter of the stored record, i.e. the
         // text after the 8 delimiters injected in the title, so the host rules would not apply to it

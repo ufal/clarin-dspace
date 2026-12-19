@@ -316,6 +316,10 @@ public class ItemVersionLinker extends DSpaceRunnable<ItemVersionLinkerConfigura
         } catch (IllegalArgumentException ex) {
             try {
                 DSpaceObject dso = identifierService.resolve(context, itemId);
+                if (dso == null) {
+                    // the identifier service knows only the configured handle prefixes
+                    dso = HandleServiceFactory.getInstance().getHandleService().resolveToObject(context, itemId);
+                }
                 if (dso instanceof Item) {
                     return (Item) dso;
                 } else {

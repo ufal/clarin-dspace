@@ -37,6 +37,8 @@ import org.dspace.app.rest.model.patch.RemoveOperation;
 import org.dspace.app.rest.model.patch.ReplaceOperation;
 import org.dspace.app.rest.test.AbstractControllerIntegrationTest;
 import org.dspace.authorize.AuthorizeException;
+import org.dspace.authorize.ResourcePolicy;
+import org.dspace.authorize.service.AuthorizeService;
 import org.dspace.builder.BitstreamBuilder;
 import org.dspace.builder.BundleBuilder;
 import org.dspace.builder.ClarinLicenseBuilder;
@@ -78,6 +80,8 @@ public class ProvenanceServiceIT extends AbstractControllerIntegrationTest {
     private ClarinLicenseService clarinLicenseService;
     @Autowired
     private ProvenanceService provenanceService;
+    @Autowired
+    private AuthorizeService authorizeService;
 
     private Collection  collection;
     private Item item;
@@ -399,6 +403,27 @@ public class ProvenanceServiceIT extends AbstractControllerIntegrationTest {
                 + admin.getEmail() + ") on ";
 
         objectCheck(itemService.find(context, item.getID()), expected);
+
+        deleteBitstream(bitstream);
+    }
+
+    @Test
+    public void removedPoliciesShowOnlyWhatTheyHave() throws Exception {
+        context.setCurrentUser(admin);
+        Bitstream bitstream = createBitstream(item, Constants.CONTENT_BUNDLE_NAME);
+
+        List<ResourcePolicy> policies = authorizeService.getPolicies(context, bitstream);
+        policies.get(0).setRpType(null);
+
+        provenanceService.removeReadPolicies(context, bitstream, policies);
+        objectCheck(itemService.find(context, item.getID()), "Resource policies ([Action: READ, Group: Anonymous]) "
+                + "of bitstream (" + bitstream.getID() + ") were removed by ");
+
+        policies.get(0).setRpName("openaccess");
+        policies.get(0).setRpType(ResourcePolicy.TYPE_CUSTOM);
+        provenanceService.removeReadPolicies(context, bitstream, policies);
+        objectCheck(itemService.find(context, item.getID()), "Resource policies ([Action: READ, Name: openaccess, "
+                + "Type: TYPE_CUSTOM, Group: Anonymous]) of bitstream (" + bitstream.getID() + ") were removed by ");
 
         deleteBitstream(bitstream);
     }

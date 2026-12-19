@@ -86,12 +86,7 @@ public class ProvenanceMessageFormatter {
     public String getMessage(List<ResourcePolicy> resPolicies) {
         return resPolicies.stream()
                 .filter(rp -> rp.getAction() == Constants.READ)
-                .map(rp -> String.format("[%s, %s, %d, %s, %s, %s, %s]",
-                        rp.getRpName(), rp.getRpType(), rp.getAction(),
-                        rp.getEPerson() != null ? rp.getEPerson().getEmail() : null,
-                        rp.getGroup() != null ? rp.getGroup().getName() : null,
-                        rp.getStartDate() != null ? rp.getStartDate().toString() : null,
-                        rp.getEndDate() != null ? rp.getEndDate().toString() : null))
+                .map(this::getMessage)
                 .collect(Collectors.joining(";"));
     }
 
@@ -99,6 +94,12 @@ public class ProvenanceMessageFormatter {
         StringBuilder sb = new StringBuilder();
         sb.append("[Action: ")
                 .append(Constants.actionText[resourcePolicy.getAction()]);
+        if (resourcePolicy.getRpName() != null) {
+            sb.append(", Name: ").append(resourcePolicy.getRpName());
+        }
+        if (resourcePolicy.getRpType() != null) {
+            sb.append(", Type: ").append(resourcePolicy.getRpType());
+        }
         if (resourcePolicy.getEPerson() != null) {
             sb.append(", EPerson: ").append(resourcePolicy.getEPerson().getEmail());
         }

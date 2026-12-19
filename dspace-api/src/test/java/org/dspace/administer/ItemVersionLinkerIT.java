@@ -32,6 +32,7 @@ import org.dspace.content.service.ItemService;
 import org.dspace.eperson.EPerson;
 import org.dspace.handle.factory.HandleServiceFactory;
 import org.dspace.handle.service.HandleService;
+import org.dspace.services.factory.DSpaceServicesFactory;
 import org.dspace.versioning.Version;
 import org.dspace.versioning.VersionHistory;
 import org.dspace.versioning.factory.VersionServiceFactory;
@@ -232,6 +233,22 @@ public class ItemVersionLinkerIT extends AbstractIntegrationTestWithDatabase {
 
         // check if version history was removed
         assertNull(versionHistoryService.find(context, versionHistory.getID()));
+    }
+
+    @Test()
+    public void testHandlesWithAnotherPrefix() throws Exception {
+        // a community can have its own handle prefix, one that handle.prefix does not name
+        DSpaceServicesFactory.getInstance().getConfigurationService()
+                .setProperty("handle.prefix", "20.500.00000");
+
+        runScript(new String[] { "item-version-linker", "-l", "-p", item1.getHandle(), "-i", item2.getHandle(),
+            "-e", admin.getEmail() });
+        assertNull(testDSpaceRunnableHandler.getException());
+        assertEquals(2, versioningService.getVersion(context, item2).getVersionNumber());
+
+        runScript(new String[] { "item-version-linker", "-u", "-i", item2.getHandle(), "-e", admin.getEmail() });
+        assertNull(testDSpaceRunnableHandler.getException());
+        assertNull(versioningService.getVersion(context, item2));
     }
 
     @Test()

@@ -390,6 +390,31 @@ public class ClarinLicenseRestRepositoryIT extends AbstractControllerIntegration
                 ));
     }
 
+    @Test
+    public void updateLicenseWithALabelThatHasAnIcon() throws Exception {
+        context.turnOffAuthorisationSystem();
+        thirdCLicenseLabel.setIcon(new byte[] {1, 2, 3});
+        ClarinLicense clarinLicense = ClarinLicenseBuilder.createClarinLicense(context).build();
+        clarinLicense.setName("default name");
+        clarinLicense.setDefinition("default definition");
+        clarinLicense.setConfirmation(Confirmation.NOT_REQUIRED);
+        clarinLicense.setLicenseLabels(new HashSet<>(Set.of(thirdCLicenseLabel)));
+        context.restoreAuthSystemState();
+
+        String authTokenAdmin = getAuthToken(admin.getEmail(), password);
+        String license = getClient(authTokenAdmin).perform(get(BASE_URI + "/" + clarinLicense.getID()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.clarinLicenseLabel.icon", is("AQID")))
+                .andReturn().getResponse().getContentAsString();
+
+        getClient(authTokenAdmin).perform(put(BASE_URI + "/" + clarinLicense.getID())
+                        .content(license.replace("default name", "updated name"))
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.name", is("updated name")))
+                .andExpect(jsonPath("$.clarinLicenseLabel.icon", is("AQID")));
+    }
+
     // 403
     @Test
     public void forbiddenUpdateClarinLicense() throws Exception {

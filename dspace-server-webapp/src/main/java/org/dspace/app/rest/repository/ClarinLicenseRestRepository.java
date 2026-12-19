@@ -18,9 +18,9 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.google.gson.Gson;
 import jakarta.servlet.http.HttpServletRequest;
 import org.apache.commons.lang3.StringUtils;
 import org.dspace.app.rest.Parameter;
@@ -60,6 +60,9 @@ public class ClarinLicenseRestRepository extends DSpaceRestRepository<ClarinLice
 
     @Autowired
     ClarinLicenseService clarinLicenseService;
+    @Autowired
+    ObjectMapper objectMapper;
+
     @Autowired
     ClarinUserRegistrationService userRegistrationService;
 
@@ -188,7 +191,12 @@ public class ClarinLicenseRestRepository extends DSpaceRestRepository<ClarinLice
     protected ClarinLicenseRest put(Context context, HttpServletRequest request, String apiCategory, String model,
                                     Integer id, JsonNode jsonNode) throws SQLException, AuthorizeException {
 
-        ClarinLicenseRest clarinLicenseRest = new Gson().fromJson(jsonNode.toString(), ClarinLicenseRest.class);
+        ClarinLicenseRest clarinLicenseRest;
+        try {
+            clarinLicenseRest = objectMapper.treeToValue(jsonNode, ClarinLicenseRest.class);
+        } catch (JsonProcessingException e) {
+            throw new DSpaceBadRequestException("error parsing request body", e);
+        }
 
         if (Objects.isNull(clarinLicenseRest)) {
             throw new RuntimeException("Cannot parse ClarinLicenseRest object from request.");
