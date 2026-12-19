@@ -374,6 +374,13 @@ public class Harvest extends DSpaceRunnable<HarvestScriptConfiguration> {
         try {
             Collection collection = resolveCollection(context, collectionID);
             HarvestedCollection hc = harvestedCollectionService.find(context, collection);
+            // a run started by hand is the retry this status waits for; OAIHarvester refuses it and the scheduler
+            // never picks it up, so it has to be cleared here
+            if (hc != null && hc.getHarvestStatus() == HarvestedCollection.STATUS_UNKNOWN_ERROR) {
+                handler.logInfo("Clearing the error status of the collection, so that this run retries it");
+                hc.setHarvestStatus(HarvestedCollection.STATUS_READY);
+                harvestedCollectionService.update(context, hc);
+            }
             harvester = new OAIHarvester(context, collection, hc);
             handler.logInfo("Initialized the harvester successfully");
         } catch (HarvestingException hex) {

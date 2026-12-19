@@ -8,318 +8,285 @@
 package org.dspace.content.crosswalk;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
-import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.InetSocketAddress;
-import java.net.UnknownHostException;
-import java.util.List;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.io.StringReader;
+import java.net.InetAddress;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 
-import com.sun.net.httpserver.HttpServer;
-import org.apache.http.HttpEntity;
-import org.apache.http.StatusLine;
-import org.apache.http.client.config.RequestConfig;
-import org.apache.http.client.methods.CloseableHttpResponse;
-import org.apache.http.client.methods.HttpGet;
-import org.apache.http.impl.client.CloseableHttpClient;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.SocketPolicy;
+import org.apache.http.config.Registry;
+import org.apache.http.config.RegistryBuilder;
+import org.apache.http.conn.socket.ConnectionSocketFactory;
+import org.apache.http.conn.socket.PlainConnectionSocketFactory;
 import org.apache.http.impl.client.HttpClientBuilder;
-import org.dspace.AbstractIntegrationTestWithDatabase;
+import org.apache.http.impl.client.HttpClients;
+import org.apache.http.impl.conn.PoolingHttpClientConnectionManager;
 import org.dspace.app.client.DSpaceHttpClientFactory;
-import org.dspace.builder.BundleBuilder;
-import org.dspace.builder.CollectionBuilder;
-import org.dspace.builder.CommunityBuilder;
-import org.dspace.builder.ItemBuilder;
+import org.dspace.content.Bitstream;
 import org.dspace.content.Bundle;
-import org.dspace.content.Collection;
 import org.dspace.content.Item;
 import org.dspace.content.factory.ContentServiceFactory;
+import org.dspace.content.service.BitstreamFormatService;
+import org.dspace.content.service.BitstreamService;
+import org.dspace.content.service.BundleService;
 import org.dspace.content.service.ItemService;
-import org.dspace.eperson.EPerson;
+import org.dspace.core.Constants;
+import org.dspace.core.Context;
+import org.dspace.harvest.ore.OreEgressPolicy;
+import org.dspace.harvest.ore.OreResourceRejectedException;
+import org.dspace.harvest.ore.RejectionReason;
 import org.dspace.services.ConfigurationService;
 import org.dspace.services.factory.DSpaceServicesFactory;
 import org.jdom2.Element;
-import org.jdom2.Namespace;
+import org.jdom2.input.SAXBuilder;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.MockedStatic;
-import org.mockito.Mockito;
+import org.mockito.stubbing.Answer;
 
 /**
- * Test class for OREIngestionCrosswalk
- *
- * @author Kim Shepherd
+ * Unit tests for the file handling of {@link OREIngestionCrosswalk}: the DSpace services are mocks, the files are
+ * fetched for real from a {@link MockWebServer}, so the tests need neither a kernel nor a database.
  */
-public class OREIngestionCrosswalkTest extends AbstractIntegrationTestWithDatabase {
+public class OREIngestionCrosswalkTest {
 
-    private Bundle bundle;
+    private static final String PREFIX = "oai.harvester.ore.file.";
+
+    private final Map<String, Object> config = new HashMap<>();
+
+    private final Context context = mock(Context.class);
+    private final Item item = mock(Item.class);
+    private final BitstreamService bitstreamService = mock(BitstreamService.class);
+    private final ItemService itemService = mock(ItemService.class);
+
+    private MockWebServer server;
+    private MockedStatic<ContentServiceFactory> contentServiceFactory;
+    private MockedStatic<DSpaceServicesFactory> servicesFactory;
+    private MockedStatic<DSpaceHttpClientFactory> httpClientFactory;
     private OREIngestionCrosswalk crosswalk;
-    private Item item;
-    private ItemService itemService;
-    private EPerson prevUser;
-
-    private static final Namespace ATOM_NS = Namespace.getNamespace("atom", "http://www.w3.org/2005/Atom");
-    private static final Namespace ORE_NS = Namespace.getNamespace("ore", "http://www.openarchives.org/ore/terms/");
 
     @Before
-    @Override
     public void setUp() throws Exception {
-        super.setUp();
-        crosswalk = new OREIngestionCrosswalk();
-        itemService = ContentServiceFactory.getInstance().getItemService();
+        config.put(PREFIX + "allowedUrlPrefix", new String[] {"127.0.0.1"});
+        config.put(PREFIX + "allowedInternalHosts", new String[] {"127.0.0.1"});
+        server = new MockWebServer();
+        server.start(InetAddress.getByName("127.0.0.1"), 0);
 
-        context.turnOffAuthorisationSystem();
-        parentCommunity = CommunityBuilder.createCommunity(context).build();
-        Collection collection = CollectionBuilder.createCollection(context, parentCommunity).build();
-        item = ItemBuilder.createItem(context, collection).withTitle("Test ORE Object").build();
-        bundle = BundleBuilder.createBundle(context, item).withName("ORIGINAL").build();
-        context.restoreAuthSystemState();
-        prevUser = context.getCurrentUser();
-        context.setCurrentUser(admin);
+        ContentServiceFactory contentServices = mock(ContentServiceFactory.class);
+        BundleService bundleService = mock(BundleService.class);
+        when(contentServices.getBitstreamService()).thenReturn(bitstreamService);
+        when(contentServices.getBitstreamFormatService()).thenReturn(mock(BitstreamFormatService.class));
+        when(contentServices.getBundleService()).thenReturn(bundleService);
+        when(contentServices.getItemService()).thenReturn(itemService);
+        when(itemService.getBundles(any(Item.class), anyString())).thenReturn(Collections.emptyList());
+        when(bundleService.create(any(), any(), anyString())).thenReturn(mock(Bundle.class));
+        when(item.getType()).thenReturn(Constants.ITEM);
+
+        DSpaceServicesFactory services = mock(DSpaceServicesFactory.class);
+        when(services.getConfigurationService()).thenReturn(configuration());
+
+        contentServiceFactory = mockStatic(ContentServiceFactory.class);
+        contentServiceFactory.when(ContentServiceFactory::getInstance).thenReturn(contentServices);
+        servicesFactory = mockStatic(DSpaceServicesFactory.class);
+        servicesFactory.when(DSpaceServicesFactory::getInstance).thenReturn(services);
+        httpClientFactory = mockStatic(DSpaceHttpClientFactory.class);
+        httpClientFactory.when(DSpaceHttpClientFactory::getInstance).thenReturn(new PlaintextClientFactory());
+
+        crosswalk = new OREIngestionCrosswalk();
     }
 
     @After
-    public void tearDown() throws Exception {
-        context.setCurrentUser(prevUser);
+    public void tearDown() throws IOException {
+        httpClientFactory.close();
+        servicesFactory.close();
+        contentServiceFactory.close();
+        server.shutdown();
     }
 
     @Test
-    public void testIngestNullRoot() throws Exception {
-        // should just return without exception
-        crosswalk.ingest(context, item, (Element) null, false);
+    public void storesAnAllowedFile() throws Exception {
+        server.enqueue(new MockResponse().setBody("file"));
+        when(bitstreamService.create(any(), any(), any())).thenAnswer(storedLikeTheBitstore());
+        ingest(fileUrl("/bitstreams/1"));
+        assertEquals(1, server.getRequestCount());
     }
 
     @Test
-    public void testIngestEmptyResources() throws Exception {
-        Element entry = createOREEntryWithoutResources();
-        crosswalk.ingest(context, item, entry, false);
-
-        List<Bundle> bundles = itemService.getBundles(item, "ORIGINAL");
-        assertTrue("Should have no bundles or empty bundle",
-                bundles.isEmpty() || bundles.get(0).getBitstreams().isEmpty());
-    }
-
-    @Test(expected = CrosswalkException.class)
-    public void testIngestInvalidURISyntaxThrowsException() throws Exception {
-        Element entry = createOREEntryWithInvalidURI();
-        crosswalk.ingest(context, item, entry, false);
-    }
-
-    @Test
-    public void testHostValidation() {
-        // localhost = forbidden
-        boolean result = crosswalk.validResourceUri("http://localhost:8080/resource");
-        assertFalse("localhost should be forbidden", result);
-
-        // 127.0.0.1 = forbidden
-        result = crosswalk.validResourceUri("http://127.0.0.1:8080/resource");
-        assertFalse("127.0.0.1 should be forbidden", result);
-
-        // allowed.example.com = not forbidden
-        result = crosswalk.validResourceUri("http://allowed.example.com/resource");
-        assertTrue("External host should be allowed", result);
-    }
-
-    @Test
-    public void testHostValidationIgnoresCase() {
-        assertFalse(crosswalk.validResourceUri("http://LOCALHOST:8983/solr/search/select?q=*:*"));
-        assertFalse(crosswalk.validResourceUri("http://Localhost:8983/solr/search/select?q=*:*"));
-    }
-
-    @Test
-    public void testHostValidationComparesAddressLiteralsAsAddresses() {
-        String[] forbidden = {
-            "http://[0:0:0:0:0:0:0:1]:8983/", "http://[::ffff:127.0.0.1]:8983/", "http://127.0.0.2/",
-            "http://127.1/", "http://2130706433/", "http://0.0.0.0/", "http://[::]/",
-            "http://[::ffff:169.254.169.254]/latest/meta-data/", "http://169.254.1.1/", "http://[fe80::1]/",
-            "http://[FD00:EC2::254]/"
-        };
-        for (String url : forbidden) {
-            assertFalse(url + " should be forbidden", crosswalk.validResourceUri(url));
-        }
-        assertTrue(crosswalk.validResourceUri("http://192.0.2.10/resource"));
-        assertTrue(crosswalk.validResourceUri("http://[2001:db8::10]/resource"));
-    }
-
-    @Test
-    public void testHostValidationRequiresHost() {
-        assertFalse(crosswalk.validResourceUri("http:///resource"));
-    }
-
-    @Test
-    public void testHttpClientRefusesHostsResolvingToForbiddenAddresses() throws Exception {
-        AtomicInteger requests = new AtomicInteger();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/", exchange -> {
-            requests.incrementAndGet();
-            exchange.sendResponseHeaders(200, -1);
-            exchange.close();
+    public void aLocalStorageFailureIsNotTakenForADownloadFailure() throws Exception {
+        // the skip path is for files the remote side would not deliver; a full disk or a failing S3 upload
+        // has to stop the harvest and reach the administrator, as it did before
+        server.enqueue(new MockResponse().setBody("file"));
+        when(bitstreamService.create(any(), any(), any())).thenAnswer(invocation -> {
+            ((InputStream) invocation.getArgument(2)).readAllBytes();
+            throw new IOException(new IOException("No space left on device"));
         });
-        server.start();
-        try {
-            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/";
-            // Control: without the crosswalk's DNS check the server is reachable
-            try (CloseableHttpClient client = DSpaceHttpClientFactory.getInstance().buildWithoutProxy()) {
-                client.execute(new HttpGet(url)).close();
-            }
-            assertEquals(1, requests.get());
+        IOException failure = assertThrows(IOException.class, () -> ingest(fileUrl("/bitstreams/1")));
+        assertEquals("No space left on device", failure.getCause().getMessage());
+    }
 
-            // These spellings are not in the forbidden list as written, but all resolve to 127.0.0.1
-            for (String host : List.of("LOCALHOST", "127.1", "2130706433", "[::ffff:127.0.0.1]")) {
-                String hostUrl = "http://" + host + ":" + server.getAddress().getPort() + "/";
-                try (CloseableHttpClient client = crosswalk.buildHttpClient(RequestConfig.DEFAULT)) {
-                    assertThrows(hostUrl, UnknownHostException.class, () -> client.execute(new HttpGet(hostUrl)));
-                }
+    @Test
+    public void aBrokenDownloadDropsTheRecordForNow() throws Exception {
+        server.enqueue(new MockResponse().setBody("x".repeat(65536))
+                                         .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY));
+        when(bitstreamService.create(any(), any(), any())).thenAnswer(storedLikeTheBitstore());
+        OreResourceRejectedException rejected =
+            assertThrows(OreResourceRejectedException.class, () -> ingest(fileUrl("/bitstreams/1")));
+        assertEquals(RejectionReason.FETCH_FAILED_TEMPORARILY, rejected.getReason());
+    }
+
+    @Test
+    public void ingestsAnEntryWithoutAnAlternateLinkOrAnRdfType() throws Exception {
+        // both are optional in a harvested document, so neither may be dereferenced blindly
+        server.enqueue(new MockResponse().setBody("file"));
+        when(bitstreamService.create(any(), any(), any())).thenAnswer(storedLikeTheBitstore());
+        String href = fileUrl("/bitstreams/1");
+        String xml = "<atom:entry xmlns:atom=\"http://www.w3.org/2005/Atom\""
+            + " xmlns:oreatom=\"http://www.openarchives.org/ore/atom/\""
+            + " xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+            + "<atom:link rel=\"http://www.openarchives.org/ore/terms/aggregates\" href=\"" + href + "\""
+            + " title=\"file\" type=\"application/pdf\"/>"
+            + "<oreatom:triples><rdf:Description rdf:about=\"" + href + "\"/></oreatom:triples>"
+            + "</atom:entry>";
+        crosswalk.setOreEgressPolicy(OreEgressPolicy.strictest(configuration()));
+        crosswalk.ingest(context, item, new SAXBuilder().build(new StringReader(xml)).getRootElement(), true);
+        assertEquals(1, server.getRequestCount());
+    }
+
+    @Test
+    public void anOversizedDownloadDropsTheRecord() throws Exception {
+        config.put(PREFIX + "maxBytes", 16L);
+        server.enqueue(new MockResponse().setChunkedBody("x".repeat(4096), 512));
+        when(bitstreamService.create(any(), any(), any())).thenAnswer(storedLikeTheBitstore());
+        OreResourceRejectedException rejected =
+            assertThrows(OreResourceRejectedException.class, () -> ingest(fileUrl("/bitstreams/1")));
+        assertEquals(RejectionReason.RESPONSE_TOO_LARGE, rejected.getReason());
+    }
+
+    @Test
+    public void refusesAnInternalAddressWithoutContactingIt() throws Exception {
+        config.remove(PREFIX + "allowedInternalHosts");
+        OreResourceRejectedException rejected =
+            assertThrows(OreResourceRejectedException.class, () -> ingest(fileUrl("/bitstreams/1")));
+        assertEquals(RejectionReason.ADDRESS_BLOCKED, rejected.getReason());
+        assertEquals(0, server.getRequestCount());
+    }
+
+    @Test
+    public void refusesARecordWithALocalFileBeforeStoringAnyOfItsFiles() throws Exception {
+        // a file stored before the rejection would stay in the assetstore after the rollback, with no row
+        // pointing at it
+        OreResourceRejectedException rejected = assertThrows(OreResourceRejectedException.class,
+            () -> ingest(fileUrl("/bitstreams/1"), "file:///etc/passwd"));
+        assertEquals(RejectionReason.SCHEME_NOT_ALLOWED, rejected.getReason());
+        verify(bitstreamService, never()).create(any(), any(), any());
+        assertEquals(0, server.getRequestCount());
+    }
+
+    @Test
+    public void skipsARecordWithAnAggregatedResourceWithoutAnHref() throws Exception {
+        // a rejection skips this one record; a plain CrosswalkException used to stop the whole harvest
+        String xml = "<atom:entry xmlns:atom=\"http://www.w3.org/2005/Atom\">"
+            + "<atom:link rel=\"http://www.openarchives.org/ore/terms/aggregates\" title=\"file\"/>"
+            + "</atom:entry>";
+        crosswalk.setOreEgressPolicy(OreEgressPolicy.strictest(configuration()));
+        OreResourceRejectedException rejected = assertThrows(OreResourceRejectedException.class,
+            () -> crosswalk.ingest(context, item, new SAXBuilder().build(new StringReader(xml)).getRootElement(),
+                                   true));
+        assertEquals(RejectionReason.MALFORMED_AUTHORITY, rejected.getReason());
+        assertEquals(0, server.getRequestCount());
+    }
+
+    @Test
+    public void usesOriginalForADSpaceBitstreamWithoutABundleName() throws Exception {
+        // a null bundle name made getBundles throw a NullPointerException on the next resource
+        server.enqueue(new MockResponse().setBody("file"));
+        when(bitstreamService.create(any(), any(), any())).thenAnswer(storedLikeTheBitstore());
+        String href = fileUrl("/bitstreams/1");
+        String xml = "<atom:entry xmlns:atom=\"http://www.w3.org/2005/Atom\""
+            + " xmlns:oreatom=\"http://www.openarchives.org/ore/atom/\""
+            + " xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+            + "<atom:link rel=\"http://www.openarchives.org/ore/terms/aggregates\" href=\"" + href + "\""
+            + " title=\"file\" type=\"application/pdf\"/>"
+            + "<oreatom:triples><rdf:Description rdf:about=\"" + href + "\">"
+            + "<rdf:type rdf:resource=\"http://www.dspace.org/objectModel/DSpaceBitstream\"/>"
+            + "</rdf:Description></oreatom:triples></atom:entry>";
+        crosswalk.setOreEgressPolicy(OreEgressPolicy.strictest(configuration()));
+        crosswalk.ingest(context, item, new SAXBuilder().build(new StringReader(xml)).getRootElement(), true);
+        verify(itemService).getBundles(item, "ORIGINAL");
+    }
+
+    private void ingest(String... hrefs) throws Exception {
+        crosswalk.setOreEgressPolicy(OreEgressPolicy.strictest(configuration()));
+        crosswalk.ingest(context, item, entry(hrefs), true);
+    }
+
+    private String fileUrl(String path) {
+        return "http://127.0.0.1:" + server.getPort() + path;
+    }
+
+    private Element entry(String... hrefs) throws Exception {
+        StringBuilder xml = new StringBuilder("<atom:entry xmlns:atom=\"http://www.w3.org/2005/Atom\">")
+            .append("<atom:link rel=\"alternate\" href=\"").append(fileUrl("/handle/1/2")).append("\"/>");
+        for (String href : hrefs) {
+            xml.append("<atom:link rel=\"http://www.openarchives.org/ore/terms/aggregates\" href=\"")
+               .append(href).append("\" title=\"file\" type=\"application/pdf\"/>");
+        }
+        xml.append("</atom:entry>");
+        return new SAXBuilder().build(new StringReader(xml.toString())).getRootElement();
+    }
+
+    /**
+     * Reads the stream to the end and wraps whatever goes wrong in a plain IOException, as DSBitStoreService and
+     * S3BitStoreService do.
+     */
+    private static Answer<Bitstream> storedLikeTheBitstore() {
+        return invocation -> {
+            try (InputStream in = invocation.getArgument(2)) {
+                in.readAllBytes();
+            } catch (Exception e) {
+                throw new IOException(e);
             }
-            assertEquals("No request may reach the server through the ORE client", 1, requests.get());
-        } finally {
-            server.stop(0);
+            return mock(Bitstream.class);
+        };
+    }
+
+    private ConfigurationService configuration() {
+        return mock(ConfigurationService.class, invocation -> {
+            Object[] arguments = invocation.getArguments();
+            if (arguments.length == 0) {
+                return null;
+            }
+            Object value = config.get(arguments[0]);
+            if (value != null) {
+                return value;
+            }
+            return arguments.length > 1 ? arguments[1] : null;
+        });
+    }
+
+    private static class PlaintextClientFactory extends DSpaceHttpClientFactory {
+
+        @Override
+        public HttpClientBuilder builder(boolean setProxy) {
+            Registry<ConnectionSocketFactory> plaintext = RegistryBuilder.<ConnectionSocketFactory>create()
+                .register("http", PlainConnectionSocketFactory.getSocketFactory())
+                .build();
+            return HttpClients.custom().setConnectionManager(new PoolingHttpClientConnectionManager(plaintext));
         }
     }
-
-    @Test
-    public void testHttpClientChecksResolvedAddressOfUnlistedHost() throws Exception {
-        ConfigurationService configurationService = DSpaceServicesFactory.getInstance().getConfigurationService();
-        String[] previous = configurationService.getArrayProperty("oai.harvester.ore.file.forbiddenHostUrls");
-        configurationService.setProperty("oai.harvester.ore.file.forbiddenHostUrls", "bad.example.org");
-        try {
-            OREIngestionCrosswalk unlistedLocalhost = new OREIngestionCrosswalk();
-            // "localhost" is not listed, so only the resolved loopback address can stop it
-            assertTrue(unlistedLocalhost.validResourceUri("http://localhost:1/"));
-            try (CloseableHttpClient client = unlistedLocalhost.buildHttpClient(RequestConfig.DEFAULT)) {
-                assertThrows(UnknownHostException.class, () -> client.execute(new HttpGet("http://localhost:1/")));
-            }
-        } finally {
-            configurationService.setProperty("oai.harvester.ore.file.forbiddenHostUrls",
-                                             previous.length == 0 ? null : previous);
-        }
-    }
-
-    @Test
-    public void testSchemeValidation() throws Exception {
-        boolean result = crosswalk.validResourceUri("file:///etc/passwd");
-        assertFalse("file:// scheme should be forbidden", result);
-
-        result = crosswalk.validResourceUri("ftp://example.com/resource");
-        assertFalse("ftp:// scheme should be forbidden", result);
-
-        result = crosswalk.validResourceUri("https://example.com/resource");
-        assertTrue("https:// scheme should be allowed", result);
-    }
-
-    @Test
-    public void testSuccessfulBitstreamIngest() throws Exception {
-        // fully mocked response
-        try (MockedStatic<DSpaceHttpClientFactory> mockedFactory =
-                     mockHttpClient(200, "Test bitstream content")) {
-
-            Element entry = createValidOREEntry();
-            crosswalk.ingest(context, item, entry, false);
-
-            List<Bundle> bundles = itemService.getBundles(item, "ORIGINAL");
-            assertFalse("Should have created bundle", bundles.isEmpty());
-            assertFalse("Bundle should have bitstream", bundles.get(0).getBitstreams().isEmpty());
-        }
-    }
-
-    @Test
-    public void testIngestStreamAsBitstream() throws Exception {
-        String testContent = "Test bitstream content";
-        InputStream inputStream = new ByteArrayInputStream(testContent.getBytes());
-
-        Element resource = new Element("link", ATOM_NS);
-        resource.setAttribute("href", "http://example.com/test.pdf");
-        resource.setAttribute("title", "Test Document");
-        resource.setAttribute("type", "application/pdf");
-
-        crosswalk.ingestStreamAsBitstream(context, inputStream, bundle, resource, "test-entry");
-
-        assertFalse("Bundle should have bitstream", bundle.getBitstreams().isEmpty());
-        assertEquals("Bitstream should have correct name", "Test Document",
-                bundle.getBitstreams().get(0).getName());
-    }
-
-    @Test(expected = IOException.class)
-    public void testIngestStreamAsBitstreamNullStreamThrowsException() throws Exception {
-        Element resource = new Element("link", ATOM_NS);
-        resource.setAttribute("href", "http://example.com/test.pdf");
-
-        crosswalk.ingestStreamAsBitstream(context, null, bundle, resource, "test-entry");
-    }
-
-    private Element createValidOREEntry() {
-        Element entry = new Element("entry", ATOM_NS);
-        Element altLink = new Element("link", ATOM_NS);
-        altLink.setAttribute("rel", "alternate");
-        altLink.setAttribute("href", "http://example.com/entry/123");
-        entry.addContent(altLink);
-        Element resLink = new Element("link", ATOM_NS);
-        resLink.setAttribute("rel", ORE_NS.getURI() + "aggregates");
-        resLink.setAttribute("href", "http://example.com/resource.pdf");
-        resLink.setAttribute("title", "Test Resource");
-        resLink.setAttribute("type", "application/pdf");
-        entry.addContent(resLink);
-        return entry;
-    }
-
-    private Element createOREEntryWithoutResources() {
-        Element entry = new Element("entry", ATOM_NS);
-        Element altLink = new Element("link", ATOM_NS);
-        altLink.setAttribute("rel", "alternate");
-        altLink.setAttribute("href", "http://example.com/entry/123");
-        entry.addContent(altLink);
-        return entry;
-    }
-
-
-    private Element createOREEntryWithInvalidURI() {
-        Element entry = new Element("entry", ATOM_NS);
-        Element altLink = new Element("link", ATOM_NS);
-        altLink.setAttribute("rel", "alternate");
-        altLink.setAttribute("href", "http://example.com/entry/123");
-        entry.addContent(altLink);
-        Element resLink = new Element("link", ATOM_NS);
-        resLink.setAttribute("rel", ORE_NS.getURI() + "aggregates");
-        resLink.setAttribute("href", "hello, i am an invalid URI");
-        entry.addContent(resLink);
-        return entry;
-    }
-
-    private MockedStatic<DSpaceHttpClientFactory> mockHttpClient(int statusCode, String content) throws IOException {
-        MockedStatic<DSpaceHttpClientFactory> mockedFactory = Mockito.mockStatic(DSpaceHttpClientFactory.class);
-
-        CloseableHttpClient mockClient = mock(CloseableHttpClient.class);
-        DSpaceHttpClientFactory mockFactoryInstance = mock(DSpaceHttpClientFactory.class);
-        CloseableHttpResponse mockResponse = mockHttpResponse(statusCode, content);
-
-        HttpClientBuilder mockBuilder = mock(HttpClientBuilder.class, Mockito.RETURNS_SELF);
-        when(mockBuilder.build()).thenReturn(mockClient);
-        when(mockFactoryInstance.builder(true)).thenReturn(mockBuilder);
-        when(mockClient.execute(any(HttpGet.class))).thenReturn(mockResponse);
-        mockedFactory.when(DSpaceHttpClientFactory::getInstance).thenReturn(mockFactoryInstance);
-
-        return mockedFactory;
-    }
-
-    private CloseableHttpResponse mockHttpResponse(int statusCode, String content) throws IOException {
-        CloseableHttpResponse mockResponse = mock(CloseableHttpResponse.class);
-        HttpEntity mockEntity = mock(HttpEntity.class);
-        StatusLine mockStatus = mock(StatusLine.class);
-
-        when(mockStatus.getStatusCode()).thenReturn(statusCode);
-        when(mockEntity.getContent()).thenReturn(new ByteArrayInputStream(content.getBytes()));
-        when(mockResponse.getStatusLine()).thenReturn(mockStatus);
-        when(mockResponse.getEntity()).thenReturn(mockEntity);
-
-        return mockResponse;
-    }
-
 }
