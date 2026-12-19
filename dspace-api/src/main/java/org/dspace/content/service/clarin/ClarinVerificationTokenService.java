@@ -53,7 +53,7 @@ public interface ClarinVerificationTokenService {
     List<ClarinVerificationToken> findAll(Context context) throws SQLException, AuthorizeException;
 
     /**
-     * Find the clarin verification token object by the token
+     * Find the clarin verification token object by the token. A token older than 24 hours is not found.
      * @param context DSpace context object
      * @param token of the searching clarin license object
      * @return found clarin verification token object or null
@@ -87,6 +87,13 @@ public interface ClarinVerificationTokenService {
      * @return 32 hex characters from a cryptographically strong random source
      */
     String generateToken();
+
+    /**
+     * Remove the clarin verification tokens older than 24 hours from DB
+     * @param context DSpace context object
+     * @throws SQLException if database error
+     */
+    void deleteExpired(Context context) throws SQLException;
 
     /**
      * Remove the clarin verification token from DB

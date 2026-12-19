@@ -7,6 +7,8 @@
  */
 package org.dspace.content.clarin;
 
+import java.time.Instant;
+
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
@@ -59,6 +61,12 @@ public class ClarinVerificationToken implements ReloadableEntity<Integer> {
     @Column(name = "token")
     private String token = null;
 
+    /**
+     * When the token was generated. A token without this time counts as expired.
+     */
+    @Column(name = "token_created")
+    private Instant tokenCreated = null;
+
     public ClarinVerificationToken() {
     }
 
@@ -94,8 +102,16 @@ public class ClarinVerificationToken implements ReloadableEntity<Integer> {
         return token;
     }
 
+    /**
+     * Set a new token, its validity starts now.
+     */
     public void setToken(String token) {
         this.token = token;
+        this.tokenCreated = Instant.now();
+    }
+
+    public Instant getTokenCreated() {
+        return tokenCreated;
     }
 
     @Override

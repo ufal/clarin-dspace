@@ -358,6 +358,7 @@ public class ClarinShibbolethLoginFilter extends StatelessLoginFilter {
             return null;
         }
 
+        clarinVerificationTokenService.deleteExpired(context);
         ClarinVerificationToken clarinVerificationToken = clarinVerificationTokenService.findByNetID(context, netId);
         if (Objects.isNull(clarinVerificationToken)) {
             clarinVerificationToken = clarinVerificationTokenService.create(context);

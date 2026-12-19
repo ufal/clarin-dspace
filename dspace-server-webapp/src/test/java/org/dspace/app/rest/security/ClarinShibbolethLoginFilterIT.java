@@ -12,6 +12,7 @@ import static org.dspace.app.rest.security.clarin.ClarinShibbolethLoginFilter.VE
 import static org.dspace.rdf.negotiation.MediaRange.token;
 import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -28,6 +29,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -58,6 +61,7 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.util.ReflectionTestUtils;
 
 /**
  * The test class for the customized Shibboleth Authentication Process.
@@ -782,6 +786,56 @@ public class ClarinShibbolethLoginFilterIT extends AbstractControllerIntegration
         deleteToken(netId);
     }
 
+    // Both the registration token and the e-mailed token are valid for 24 hours.
+    @Test
+    public void expiredTokensAreRefusedAndRemoved() throws Exception {
+        String netId = "registration-" + UUID.randomUUID();
+        String email = "expired@mail.epic";
+        String registrationToken = loginWithoutEmail(netId, IDP_TEST_EPERSON);
+        expireToken(netId);
+        getClient().perform(post("/api/autoregistration").param("netid", registrationToken).param("email", email))
+                .andExpect(status().isForbidden());
+
+        // A new login starts again.
+        registrationToken = loginWithoutEmail(netId, IDP_TEST_EPERSON);
+        getClient().perform(post("/api/autoregistration").param("netid", registrationToken).param("email", email))
+                .andExpect(status().isOk());
+        String verificationToken = reloadToken(netId).getToken();
+        expireToken(netId);
+        getClient().perform(get("/api/autoregistration").param("verification-token", verificationToken))
+                .andExpect(status().isNotFound());
+        getClient().perform(post("/api/authn/shibboleth").header(VERIFICATION_TOKEN_HEADER, verificationToken))
+                .andExpect(status().isFound())
+                .andExpect(header().doesNotExist("Authorization"));
+
+        // The login of another user removes the expired row.
+        String otherNetId = "registration-" + UUID.randomUUID();
+        loginWithoutEmail(otherNetId, IDP_TEST_EPERSON);
+        try (Context fresh = new Context()) {
+            assertNull(clarinVerificationTokenService.findByNetID(fresh, Util.formatNetId(netId, IDP_TEST_EPERSON)));
+        }
+
+        deleteToken(otherNetId);
+    }
+
+    @Test
+    public void sessionAndConnectionHeadersAreNotStored() throws Exception {
+        String netId = "registration-" + UUID.randomUUID();
+        getClient().perform(get("/api/authn/shibboleth")
+                        .header("Shib-Identity-Provider", IDP_TEST_EPERSON)
+                        .header("SHIB-NETID", netId)
+                        .header("Shib-Session-ID", "_session")
+                        .header("X-Forwarded-For", "192.0.2.1"))
+                .andExpect(status().isFound());
+
+        String stored = reloadToken(netId).getShibHeaders();
+        assertTrue(stored.contains("shib-netid="));
+        assertFalse(stored.contains("_session"));
+        assertFalse(stored.contains("192.0.2.1"));
+
+        deleteToken(netId);
+    }
+
     // The registration by token uses the verified e-mail and the stored IdP headers.
     @Test
     public void registrationByTokenIgnoresLiveHeadersAndNeverBindsAnExistingAccount() throws Exception {
@@ -1132,6 +1186,16 @@ public class ClarinShibbolethLoginFilterIT extends AbstractControllerIntegration
                     Util.formatNetId(netId, idp));
             assertNotNull(row);
             return row;
+        }
+    }
+
+    private void expireToken(String netId) throws SQLException {
+        try (Context fresh = new Context()) {
+            ClarinVerificationToken row = clarinVerificationTokenService.findByNetID(fresh,
+                    Util.formatNetId(netId, IDP_TEST_EPERSON));
+            ReflectionTestUtils.setField(row, "tokenCreated", Instant.now().minus(Duration.ofHours(25)));
+            clarinVerificationTokenService.update(fresh, row);
+            fresh.complete();
         }
     }
 

@@ -15,6 +15,8 @@ To complete registration for a ${params[3]} repository account at ${params[5]}, 
 
   ${params[0]}
 
+The link is valid for 24 hours.
+
 If you need assistance with your account, please email ${params[1]}
 #if( $phone )
 or call us at ${phone}.

@@ -9,6 +9,8 @@ package org.dspace.content.clarin;
 
 import java.security.SecureRandom;
 import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 
@@ -36,6 +38,7 @@ public class ClarinVerificationTokenServiceImpl implements ClarinVerificationTok
 
     private static final Logger log = LoggerFactory.getLogger(ClarinVerificationTokenServiceImpl.class);
     private static final int TOKEN_BYTES = 16;
+    private static final Duration TOKEN_VALIDITY = Duration.ofHours(24);
     private static final SecureRandom RANDOM = new SecureRandom();
 
     @Autowired
@@ -71,7 +74,16 @@ public class ClarinVerificationTokenServiceImpl implements ClarinVerificationTok
 
     @Override
     public ClarinVerificationToken findByToken(Context context, String token) throws SQLException {
-        return clarinVerificationTokenDAO.findByToken(context, token);
+        ClarinVerificationToken found = clarinVerificationTokenDAO.findByToken(context, token);
+        if (Objects.isNull(found) || Objects.isNull(found.getTokenCreated())
+                || found.getTokenCreated().isBefore(oldestValidCreation())) {
+            return null;
+        }
+        return found;
+    }
+
+    private Instant oldestValidCreation() {
+        return Instant.now().minus(TOKEN_VALIDITY);
     }
 
     @Override
@@ -97,6 +109,11 @@ public class ClarinVerificationTokenServiceImpl implements ClarinVerificationTok
         byte[] bytes = new byte[TOKEN_BYTES];
         RANDOM.nextBytes(bytes);
         return Utils.toHex(bytes);
+    }
+
+    @Override
+    public void deleteExpired(Context context) throws SQLException {
+        clarinVerificationTokenDAO.deleteCreatedBefore(context, oldestValidCreation());
     }
 
     @Override

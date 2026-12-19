@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import jakarta.servlet.http.HttpServletRequest;
 import org.apache.commons.lang3.ArrayUtils;
@@ -33,6 +34,12 @@ public class ShibHeaders {
     // constants
     //
     private static final String header_separator_ = ";";
+    /**
+     * Headers about the session and the connection of the user. They say nothing about the identity.
+     */
+    private static final Set<String> NOT_STORED = Set.of("cookie", "authorization", "x-xsrf-token", "x-csrf-token",
+            "shib-session-id", "shib-session-index", "x-forwarded-for", "x-real-ip", "forwarded", "true-client-ip",
+            "cf-connecting-ip");
     private String[] netIdHeaders = null;
     ConfigurationService configurationService = DSpaceServicesFactory.getInstance().getConfigurationService();
 
@@ -128,10 +135,13 @@ public class ShibHeaders {
         return keys;
     }
 
+    /**
+     * The headers in the form they are stored in with a verification token.
+     */
     public String toString() {
         StringBuilder sb = new StringBuilder();
         for ( Map.Entry<String, List<String>> i : headers_.get().entrySet() ) {
-            if (StringUtils.equals("cookie", i.getKey())) {
+            if (NOT_STORED.contains(i.getKey())) {
                 continue;
             }
             // Same multi-value format as the IdP uses, so the stored headers parse back to the same values.

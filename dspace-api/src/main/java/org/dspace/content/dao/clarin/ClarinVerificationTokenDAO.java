@@ -8,6 +8,7 @@
 package org.dspace.content.dao.clarin;
 
 import java.sql.SQLException;
+import java.time.Instant;
 
 import org.dspace.content.clarin.ClarinVerificationToken;
 import org.dspace.core.Context;
@@ -25,4 +26,5 @@ public interface ClarinVerificationTokenDAO extends GenericDAO<ClarinVerificatio
 
     ClarinVerificationToken findByToken(Context context, String token) throws SQLException;
     ClarinVerificationToken findByNetID(Context context, String netID) throws SQLException;
+    void deleteCreatedBefore(Context context, Instant limit) throws SQLException;
 }

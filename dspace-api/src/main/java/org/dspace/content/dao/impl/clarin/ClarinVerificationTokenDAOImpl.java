@@ -8,6 +8,7 @@
 package org.dspace.content.dao.impl.clarin;
 
 import java.sql.SQLException;
+import java.time.Instant;
 
 import jakarta.persistence.Query;
 import jakarta.persistence.criteria.CriteriaBuilder;
@@ -52,5 +53,13 @@ public class ClarinVerificationTokenDAOImpl extends AbstractHibernateDAO<ClarinV
         criteriaQuery.orderBy(criteriaBuilder.asc(clarinVerificationTokenRoot.
                 get(ClarinVerificationToken_.ePersonNetID)));
         return singleResult(context, criteriaQuery);
+    }
+
+    @Override
+    public void deleteCreatedBefore(Context context, Instant limit) throws SQLException {
+        Query query = createQuery(context, "DELETE FROM ClarinVerificationToken " +
+                "WHERE tokenCreated IS NULL OR tokenCreated < :limit");
+        query.setParameter("limit", limit);
+        query.executeUpdate();
     }
 }

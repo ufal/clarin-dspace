@@ -92,13 +92,17 @@ public class ClarinVerificationTokenRestRepository extends DSpaceRestRepository<
         return converter.toRestPage(clarinVerificationTokenList, pageable, utils.obtainProjection());
     }
 
+    /**
+     * The autoregistration page shows the stored headers to the user who followed the link from the e-mail. A token
+     * whose e-mail was not sent yet is not returned.
+     */
     @SearchRestMethod(name = "byToken")
     public Page<ClarinVerificationTokenRest> findToken(@Parameter(value = "token", required = true) String token,
                                                          Pageable pageable) throws SQLException {
         Context context = obtainContext();
 
         ClarinVerificationToken clarinVerificationToken = clarinVerificationTokenService.findByToken(context, token);
-        if (Objects.isNull(clarinVerificationToken)) {
+        if (Objects.isNull(clarinVerificationToken) || Objects.isNull(clarinVerificationToken.getEmail())) {
             return null;
         }
 

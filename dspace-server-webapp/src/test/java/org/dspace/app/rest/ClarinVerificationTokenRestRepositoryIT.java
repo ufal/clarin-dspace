@@ -15,6 +15,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.UUID;
 
 import org.dspace.app.rest.test.AbstractControllerIntegrationTest;
@@ -25,6 +27,7 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.util.ReflectionTestUtils;
 
 public class ClarinVerificationTokenRestRepositoryIT extends AbstractControllerIntegrationTest {
 
@@ -119,6 +122,29 @@ public class ClarinVerificationTokenRestRepositoryIT extends AbstractControllerI
                 .andExpect(jsonPath("$._embedded.clarinverificationtokens[0].id", is(verificationToken.getID())))
                 .andExpect(jsonPath("$._embedded.clarinverificationtokens[0].shibHeaders",
                         is(verificationToken.getShibHeaders())));
+    }
+
+    @Test
+    public void searchByTokenReturnsNothingBeforeTheEmailIsSent() throws Exception {
+        verificationToken.setEmail(null);
+        clarinVerificationTokenService.update(context, verificationToken);
+
+        assertTokenIsNotFound();
+    }
+
+    @Test
+    public void searchByTokenReturnsNothingAfterTheTokenExpired() throws Exception {
+        ReflectionTestUtils.setField(verificationToken, "tokenCreated", Instant.now().minus(Duration.ofHours(25)));
+        clarinVerificationTokenService.update(context, verificationToken);
+
+        assertTokenIsNotFound();
+    }
+
+    private void assertTokenIsNotFound() throws Exception {
+        context.commit();
+        getClient().perform(get(BASE_URL + "search/byToken").param("token", verificationToken.getToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.page.totalElements", is(0)));
     }
 
     @Test
