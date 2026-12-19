@@ -40,7 +40,8 @@ INSTANCE_DIR=/opt/dspace-envs/5
 DSPACE_FE_PORT=4005
 DSPACE_DOCKER_REST_PORT=8085
 # Bind host ports to this interface. 127.0.0.1 when nginx is on the same machine;
-# set the reachable IP when the proxy is on another host.
+# set the reachable IP when the proxy is on another host, and add the IPv4 address of that proxy
+# to proxies__P__trusted__P__ipranges below. Without it DSpace ignores its X-Forwarded-* headers and login fails.
 HOST_IP=127.0.0.1
 # Docker network 172.25.0.0/16. Unique per instance.
 DSPACE_SUBNET=172.25
