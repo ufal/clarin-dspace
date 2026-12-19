@@ -71,16 +71,22 @@ public class ClarinMatomoTracker {
      * @param request currrent request
      * @param pageName action name
      * @param pageURL item handle or OAI harvesting current page URL
-     * @return MatomoRequest object or null
+     * @return MatomoRequest object or null, e.g. when no Matomo token is configured
      */
     protected MatomoRequest createMatomoRequest(HttpServletRequest request, String pageName, String pageURL) {
+        String authToken = configurationService.getProperty("matomo.auth.token");
+        if (StringUtils.isBlank(authToken)) {
+            // Matomo accepts the IP address of the visitor only with a token
+            log.debug("Nothing is sent to Matomo because matomo.auth.token is not set.");
+            return null;
+        }
         MatomoRequest matomoRequest = null;
         try {
             matomoRequest = MatomoRequest.builder()
                     .siteId(1)
                     .actionUrl(pageURL) // include the query parameters to the url
                     .actionName(pageName)
-                    .authToken(configurationService.getProperty("matomo.auth.token"))
+                    .authToken(authToken)
                     .visitorIp(getIpAddress(request))
                     .build();
         } catch (MatomoException e) {

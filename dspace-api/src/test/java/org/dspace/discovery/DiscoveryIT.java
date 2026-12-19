@@ -921,6 +921,30 @@ public class DiscoveryIT extends AbstractIntegrationTestWithDatabase {
         }
     }
 
+    @Test
+    public void submissionNoteIsNotIndexed() throws SearchServiceException {
+        context.turnOffAuthorisationSystem();
+        Community community = CommunityBuilder.createCommunity(context).build();
+        Collection collection = CollectionBuilder.createCollection(context, community).build();
+        ItemBuilder.createItem(context, collection)
+                .withTitle("Item with a note")
+                .withMetadata("local", "submission", "note", "notetoreviewer")
+                .withMetadata("local", "branding", null, "brandname")
+                .build();
+        context.restoreAuthSystemState();
+
+        assertEquals(1, countItems("local.branding_comp:brandname"));
+        assertEquals(0, countItems("local.submission.note_comp:notetoreviewer"));
+        assertEquals(0, countItems("local.submission.note:notetoreviewer"));
+        assertEquals(0, countItems("notetoreviewer"));
+    }
+
+    private long countItems(String query) throws SearchServiceException {
+        DiscoverQuery discoverQuery = new DiscoverQuery();
+        discoverQuery.setQuery(query);
+        return searchService.search(context, discoverQuery).getTotalSearchResults();
+    }
+
     private void assertSearchQuery(String resourceType, int size) throws SearchServiceException {
         assertSearchQuery(resourceType, size, size, 0, -1);
     }

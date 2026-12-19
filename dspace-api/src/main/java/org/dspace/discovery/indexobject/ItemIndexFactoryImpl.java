@@ -569,6 +569,7 @@ public class ItemIndexFactoryImpl extends DSpaceObjectIndexFactoryImpl<Indexable
 
         // process item metadata
         // just add _comp to local*
+        List<String> ignoredFields = SearchUtils.getIgnoredMetadataFields(item.getType());
         List<MetadataValue> mds = itemService.getMetadata(item, "local", Item.ANY, Item.ANY, Item.ANY);
         for (MetadataValue meta : mds) {
             String field = "local" + "." + meta.getMetadataField().getElement();
@@ -579,6 +580,9 @@ public class ItemIndexFactoryImpl extends DSpaceObjectIndexFactoryImpl<Indexable
             String qualifier = meta.getMetadataField().getQualifier();
             if (qualifier != null && !qualifier.isEmpty()) {
                 field += "." + qualifier;
+            }
+            if (ignoredFields != null && ignoredFields.contains(field)) {
+                continue;
             }
             doc.addField(field + "_comp", value);
         }

@@ -514,6 +514,12 @@ public class ExternalHandleRestRepositoryIT extends AbstractControllerIntegratio
     }
 
     @Test
+    public void createRejectsHostWithAnotherCharacterInPlaceOfTheDot() throws Exception {
+        postHandle("https://lindat-cz/", "title", TEST_EMAIL)
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
     public void createRejectsNonHttpUrl() throws Exception {
         postHandle("file://lindat.cz/etc/passwd", "title", TEST_EMAIL)
                 .andExpect(status().isBadRequest());
