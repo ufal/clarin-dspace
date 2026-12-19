@@ -12,6 +12,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.not;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
@@ -24,6 +25,7 @@ import java.time.Period;
 
 import jakarta.mail.Address;
 import jakarta.mail.Message;
+import jakarta.mail.Multipart;
 import jakarta.mail.Provider;
 import jakarta.mail.Session;
 import jakarta.mail.internet.InternetAddress;
@@ -41,6 +43,7 @@ import org.dspace.content.Collection;
 import org.dspace.content.Community;
 import org.dspace.content.Item;
 import org.dspace.content.factory.ContentServiceFactory;
+import org.dspace.content.service.BitstreamFormatService;
 import org.dspace.content.service.BitstreamService;
 import org.dspace.handle.factory.HandleServiceFactory;
 import org.dspace.handle.service.HandleService;
@@ -75,6 +78,7 @@ public class RequestItemEmailNotifierTest
 
     private static ConfigurationService configurationService;
     private static BitstreamService bitstreamService;
+    private static BitstreamFormatService bitstreamFormatService;
     private static HandleService handleService;
     private static RequestItemService requestItemService;
     private static RequestItemEmailNotifier requestItemEmailNotifier;
@@ -91,6 +95,8 @@ public class RequestItemEmailNotifierTest
                 = DSpaceServicesFactory.getInstance().getConfigurationService();
         bitstreamService
                 = ContentServiceFactory.getInstance().getBitstreamService();
+        bitstreamFormatService
+                = ContentServiceFactory.getInstance().getBitstreamFormatService();
         handleService
                 = HandleServiceFactory.getInstance().getHandleService();
         requestItemService
@@ -442,6 +448,146 @@ public class RequestItemEmailNotifierTest
         }
     }
 
+    /**
+     * A granted single-file request that names a bitstream of another item
+     * must be answered without attaching that bitstream.
+     *
+     * @throws Exception passed through.
+     */
+    @Test
+    public void testSendResponseDoesNotAttachForeignBitstream() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Community com = CommunityBuilder.createCommunity(context)
+                .withName("Top Community")
+                .build();
+        Collection col = CollectionBuilder.createCollection(context, com)
+                .build();
+        Item requestedItem = ItemBuilder.createItem(context, col)
+                .withTitle("Requested Item")
+                .build();
+        Item foreignItem = ItemBuilder.createItem(context, col)
+                .withTitle("Foreign Item")
+                .build();
+        Bitstream foreignBitstream = BitstreamBuilder
+                .createBitstream(context, foreignItem, new ByteArrayInputStream("secret".getBytes()))
+                .withName("secret.txt")
+                .build();
+        context.restoreAuthSystemState();
+
+        Message sent = sendGrant(singleFileGrant(requestedItem, foreignBitstream),
+                "Grant for a foreign bitstream");
+
+        assertThat("A bitstream of another item must not be attached",
+                sent.getContent(), instanceOf(String.class));
+    }
+
+    /**
+     * A granted single-file request for a bitstream of the requested item
+     * still gets the file attached.
+     *
+     * @throws Exception passed through.
+     */
+    @Test
+    public void testSendResponseAttachesOwnBitstream() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Community com = CommunityBuilder.createCommunity(context)
+                .withName("Top Community")
+                .build();
+        Collection col = CollectionBuilder.createCollection(context, com)
+                .build();
+        Item item = ItemBuilder.createItem(context, col)
+                .withTitle("Requested Item")
+                .build();
+        Bitstream bitstream = BitstreamBuilder
+                .createBitstream(context, item, new ByteArrayInputStream("payload".getBytes()))
+                .withName("file.txt")
+                .build();
+        context.restoreAuthSystemState();
+
+        Message sent = sendGrant(singleFileGrant(item, bitstream),
+                "Grant for an own bitstream");
+
+        Object content = sent.getContent();
+        assertThat("The item's own bitstream must be attached",
+                content, instanceOf(Multipart.class));
+        Multipart parts = (Multipart) content;
+        assertEquals("Body and one attachment expected", 2, parts.getCount());
+        assertEquals("file.txt", parts.getBodyPart(1).getFileName());
+    }
+
+    /**
+     * A granted single-file request for an internal-format bitstream (here the
+     * deposit licence) must be answered without attaching it, even though the
+     * bitstream belongs to the requested item.
+     *
+     * @throws Exception passed through.
+     */
+    @Test
+    public void testSendResponseDoesNotAttachInternalFormat() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Community com = CommunityBuilder.createCommunity(context)
+                .withName("Top Community")
+                .build();
+        Collection col = CollectionBuilder.createCollection(context, com)
+                .build();
+        Item item = ItemBuilder.createItem(context, col)
+                .withTitle("Requested Item")
+                .build();
+        Bitstream license = BitstreamBuilder
+                .createBitstream(context, item, new ByteArrayInputStream("license".getBytes()), "LICENSE")
+                .withName("license.txt")
+                .build();
+        license.setFormat(context, bitstreamFormatService.findByShortDescription(context, "License"));
+        bitstreamService.update(context, license);
+        context.restoreAuthSystemState();
+        assertTrue("The License format must be internal for this test",
+                license.getFormat(context).isInternal());
+
+        Message sent = sendGrant(singleFileGrant(item, license),
+                "Grant for an internal bitstream");
+
+        assertThat("An internal-format bitstream must not be attached",
+                sent.getContent(), instanceOf(String.class));
+    }
+
+    /**
+     * Build a granted single-file request, as the approver's decision leaves it,
+     * without storing it.
+     */
+    private RequestItem singleFileGrant(Item item, Bitstream bitstream) {
+        RequestItem ri = new RequestItem();
+        ri.setAccept_request(true);
+        ri.setItem(item);
+        ri.setBitstream(bitstream);
+        ri.setAllfiles(false);
+        ri.setReqEmail(REQUESTOR_ADDRESS);
+        ri.setReqName(REQUESTOR_NAME);
+        return ri;
+    }
+
+    /**
+     * Send the response through the fake transport and return the captured message.
+     * The transport keeps the last message of any test, so each caller passes its
+     * own subject and the check below proves the message came from this call.
+     */
+    private Message sendGrant(RequestItem ri, String subject) throws Exception {
+        Session session = DSpaceServicesFactory.getInstance().getEmailService().getSession();
+        Provider transportProvider = new Provider(Provider.Type.TRANSPORT,
+                DUMMY_PROTO, JavaMailTestTransport.class.getCanonicalName(),
+                "DSpace", "1.0");
+        session.addProvider(transportProvider);
+        session.setProvider(transportProvider);
+        session.setProtocolForAddress("rfc822", DUMMY_PROTO);
+        configurationService.setProperty("mail.helpdesk", HELPDESK_ADDRESS);
+        configurationService.setProperty("mail.helpdesk.name", HELPDESK_NAME);
+        configurationService.setProperty("mail.server.disabled", "false");
+
+        requestItemEmailNotifier.sendResponse(context, ri, subject, TEST_MESSAGE);
+
+        Message sent = JavaMailTestTransport.getMessage();
+        assertEquals("The response should have been sent", subject, sent.getSubject());
+        return sent;
+    }
 
     /**
      * Test of requestOpenAccess method, of class RequestItemEmailNotifier.
