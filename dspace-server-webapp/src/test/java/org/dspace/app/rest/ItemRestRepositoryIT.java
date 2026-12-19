@@ -5536,4 +5536,52 @@ public class ItemRestRepositoryIT extends AbstractControllerIntegrationTest {
                 ItemMatcher.matchItemProperties(publicItem1)
         )));
     }
+
+    /**
+     * byHandle and byBitstream list and count only the items the caller can read.
+     */
+    @Test
+    public void searchByHandleAndByBitstreamHideItemsWithoutReadAccess() throws Exception {
+        context.turnOffAuthorisationSystem();
+        parentCommunity = CommunityBuilder.createCommunity(context).withName("Parent Community").build();
+        Collection col = CollectionBuilder.createCollection(context, parentCommunity).withName("Collection").build();
+        Group readers = GroupBuilder.createGroup(context).withName("Search readers").build();
+        Item privateItem = ItemBuilder.createItem(context, col)
+                .withTitle("Private item")
+                .withReaderGroup(readers)
+                .build();
+        Bitstream privateFile = BitstreamBuilder.createBitstream(context, privateItem,
+                        IOUtils.toInputStream("private", CharEncoding.UTF_8))
+                .withName("private.txt")
+                .build();
+        context.restoreAuthSystemState();
+
+        String fullHandle = configurationService.getProperty("handle.canonical.prefix") + privateItem.getHandle();
+
+        // anonymous: nothing, and the total does not count the hidden item
+        getClient().perform(get("/api/core/items/search/byHandle").param("handle", fullHandle))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.page.totalElements", is(0)));
+        getClient().perform(get("/api/core/items/search/byBitstream")
+                        .param("bitstreamUUID", privateFile.getID().toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.page.totalElements", is(0)));
+
+        // a logged-in user who is not a reader: the same
+        String userToken = getAuthToken(eperson.getEmail(), password);
+        getClient(userToken).perform(get("/api/core/items/search/byHandle").param("handle", fullHandle))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.page.totalElements", is(0)));
+
+        // admin sees the item
+        String adminToken = getAuthToken(admin.getEmail(), password);
+        getClient(adminToken).perform(get("/api/core/items/search/byHandle").param("handle", fullHandle))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.page.totalElements", is(1)))
+                .andExpect(jsonPath("$._embedded.items[0].uuid", is(privateItem.getID().toString())));
+        getClient(adminToken).perform(get("/api/core/items/search/byBitstream")
+                        .param("bitstreamUUID", privateFile.getID().toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.page.totalElements", is(1)));
+    }
 }

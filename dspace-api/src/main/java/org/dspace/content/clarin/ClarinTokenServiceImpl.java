@@ -78,6 +78,17 @@ public class ClarinTokenServiceImpl implements ClarinTokenService {
             throw new BadRequestException("EPerson must be defined.");
         }
 
+        // The maximum lifetime applies to every caller, not only to the clarin-token script.
+        if (expirationTime == null) {
+            throw new BadRequestException("Token expiration time must be defined.");
+        }
+        long maxDays = configurationService.getLongProperty(ClarinToken.PROPERTY_MAX_EXPIRATION_TIME_IN_DAYS, 90);
+        // one minute of slack for the time between computing the date and this check
+        long maxExpiration = System.currentTimeMillis() + maxDays * 24L * 60 * 60 * 1000 + 60 * 1000;
+        if (expirationTime.getTime() > maxExpiration) {
+            throw new BadRequestException("The maximum expiration time is " + maxDays + " days");
+        }
+
         if (!ignoreAuth && context.getCurrentUser() == null) {
             throw new AuthorizeException("You must be authenticated user");
         }

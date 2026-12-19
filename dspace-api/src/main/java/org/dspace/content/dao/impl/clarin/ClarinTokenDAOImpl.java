@@ -28,11 +28,11 @@ public class ClarinTokenDAOImpl extends AbstractHibernateDAO<ClarinToken>
 
     @Override
     public void deleteTokensForEPerson(Context context, EPerson ePerson) throws SQLException {
-        Query query = createQuery(context, "DELETE FROM ClarinToken " +
-                "WHERE ePerson = :ePerson");
+        Query query = createQuery(context, "FROM ClarinToken WHERE ePerson = :ePerson");
         query.setParameter("ePerson", ePerson);
-        query.executeUpdate();
-        context.commit();
+        for (ClarinToken token : list(query)) {
+            delete(context, token);
+        }
     }
 
     @Override

@@ -23,9 +23,11 @@ import org.dspace.app.rest.utils.SolrOAIReindexer;
 import org.dspace.app.rest.utils.Utils;
 import org.dspace.builder.CollectionBuilder;
 import org.dspace.builder.CommunityBuilder;
+import org.dspace.builder.GroupBuilder;
 import org.dspace.builder.ItemBuilder;
 import org.dspace.content.Collection;
 import org.dspace.content.Item;
+import org.dspace.eperson.Group;
 import org.dspace.services.ConfigurationService;
 import org.dspace.solr.MockSolrServer;
 import org.dspace.xoai.services.api.cache.XOAICacheService;
@@ -476,5 +478,48 @@ public class ClarinRefBoxControllerIT extends AbstractControllerIntegrationTest 
         getClient().perform(get("/api/core/refbox/citations")
                         .param("type", "bibtex"))
                 .andExpect(status().is4xxClientError());
+    }
+
+    @Test
+    public void refboxOfItemWithoutReadAccessIsRefused() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Group readers = GroupBuilder.createGroup(context).withName("RefBox readers").build();
+        Item privateItem = ItemBuilder.createItem(context, collection)
+                .withTitle("Private item")
+                .withAuthor("Hidden author")
+                .withMetadata("local", "featuredService", "kontext", "Slovak|URLSlovak")
+                .withReaderGroup(readers)
+                .build();
+        context.restoreAuthSystemState();
+
+        // anonymous
+        getClient().perform(get("/api/core/refbox").param("handle", privateItem.getHandle()))
+                .andExpect(status().isUnauthorized());
+        getClient().perform(get("/api/core/refbox/services").param("id", privateItem.getID().toString()))
+                .andExpect(status().isUnauthorized());
+
+        // a logged-in user who is not a reader
+        String userToken = getAuthToken(eperson.getEmail(), password);
+        getClient(userToken).perform(get("/api/core/refbox").param("handle", privateItem.getHandle()))
+                .andExpect(status().isForbidden());
+        getClient(userToken).perform(get("/api/core/refbox/services").param("id", privateItem.getID().toString()))
+                .andExpect(status().isForbidden());
+
+        // admin
+        String adminToken = getAuthToken(admin.getEmail(), password);
+        getClient(adminToken).perform(get("/api/core/refbox").param("handle", privateItem.getHandle()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.title").value("Private item"));
+        getClient(adminToken).perform(get("/api/core/refbox/services").param("id", privateItem.getID().toString()))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    public void refboxOfPublicItemIsReadableAnonymously() throws Exception {
+        getClient().perform(get("/api/core/refbox").param("handle", itemWithFS.getHandle()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.title").value("Public item 1"));
+        getClient().perform(get("/api/core/refbox/services").param("id", itemWithFS.getID().toString()))
+                .andExpect(status().isOk());
     }
 }

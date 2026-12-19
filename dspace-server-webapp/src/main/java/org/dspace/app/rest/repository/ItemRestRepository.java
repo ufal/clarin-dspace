@@ -35,6 +35,7 @@ import org.dspace.app.rest.model.patch.Patch;
 import org.dspace.app.rest.repository.handler.service.UriListHandlerService;
 import org.dspace.app.rest.utils.SolrOAIReindexer;
 import org.dspace.authorize.AuthorizeException;
+import org.dspace.authorize.service.AuthorizeService;
 import org.dspace.content.Bundle;
 import org.dspace.content.Collection;
 import org.dspace.content.Item;
@@ -51,6 +52,7 @@ import org.dspace.content.service.RelationshipService;
 import org.dspace.content.service.RelationshipTypeService;
 import org.dspace.content.service.WorkspaceItemService;
 import org.dspace.content.service.clarin.ClarinItemService;
+import org.dspace.core.Constants;
 import org.dspace.core.Context;
 import org.dspace.discovery.SearchServiceException;
 import org.dspace.util.UUIDUtils;
@@ -114,6 +116,9 @@ public class ItemRestRepository extends DSpaceObjectRestRepository<Item, ItemRes
 
     @Autowired
     private MetadataFieldService metadataFieldService;
+
+    @Autowired
+    private AuthorizeService authorizeService;
 
     public ItemRestRepository(ItemService dsoService) {
         super(dsoService);
@@ -412,7 +417,8 @@ public class ItemRestRepository extends DSpaceObjectRestRepository<Item, ItemRes
                                                                     Pageable pageable) throws SQLException {
         Context context = obtainContext();
 
-        List<Item> itemList = clarinItemService.findByBitstreamUUID(context, bitstreamUUID);
+        List<Item> itemList = filterVisibleItems(context,
+                clarinItemService.findByBitstreamUUID(context, bitstreamUUID));
         if (CollectionUtils.isEmpty(itemList)) {
             return null;
         }
@@ -431,8 +437,25 @@ public class ItemRestRepository extends DSpaceObjectRestRepository<Item, ItemRes
                     "`dc.identifier.uri` wasn't found.");
         }
 
-        List<Item> itemList = clarinItemService.findByHandle(context, metadataField, handle);
+        List<Item> itemList = filterVisibleItems(context,
+                clarinItemService.findByHandle(context, metadataField, handle));
         return converter.toRestPage(itemList, pageable, utils.obtainProjection());
     }
 
+    /**
+     * Keep only the items the current user may see, by the same rule as {@link #findOne}: READ, or a withdrawn
+     * item (STATUS). The page and its total are then computed from the visible items only.
+     */
+    private List<Item> filterVisibleItems(Context context, List<Item> items) throws SQLException {
+        List<Item> visible = new ArrayList<>();
+        if (items == null) {
+            return visible;
+        }
+        for (Item item : items) {
+            if (item.isWithdrawn() || authorizeService.authorizeActionBoolean(context, item, Constants.READ)) {
+                visible.add(item);
+            }
+        }
+        return visible;
+    }
 }

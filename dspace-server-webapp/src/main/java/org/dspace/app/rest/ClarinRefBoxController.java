@@ -56,12 +56,15 @@ import org.dspace.app.rest.model.refbox.FeaturedServiceLinkDTO;
 import org.dspace.app.rest.model.refbox.RefBoxDTO;
 import org.dspace.app.rest.utils.ContextUtil;
 import org.dspace.app.rest.utils.Utils;
+import org.dspace.authorize.AuthorizeException;
+import org.dspace.authorize.service.AuthorizeService;
 import org.dspace.content.DSpaceObject;
 import org.dspace.content.Item;
 import org.dspace.content.MetadataValue;
 import org.dspace.content.clarin.ClarinFeaturedService;
 import org.dspace.content.clarin.ClarinFeaturedServiceLink;
 import org.dspace.content.service.ItemService;
+import org.dspace.core.Constants;
 import org.dspace.core.Context;
 import org.dspace.handle.service.HandleService;
 import org.dspace.services.ConfigurationService;
@@ -138,6 +141,9 @@ public class ClarinRefBoxController {
     @Autowired
     private HandleService handleService;
 
+    @Autowired
+    private AuthorizeService authorizeService;
+
     private final DSpaceResumptionTokenFormatter resumptionTokenFormat = new DSpaceResumptionTokenFormatter();
 
     /**
@@ -147,7 +153,7 @@ public class ClarinRefBoxController {
     public Page<ClarinFeaturedServiceRest> getServices(@RequestParam(name = "id") UUID id,
                                                        HttpServletResponse response,
                                                        HttpServletRequest request, Pageable pageable)
-            throws SQLException {
+            throws SQLException, AuthorizeException {
         // Get context
         Context context = ContextUtil.obtainCurrentRequestContext();
         if (Objects.isNull(context)) {
@@ -159,6 +165,8 @@ public class ClarinRefBoxController {
         if (Objects.isNull(item)) {
             throw new NotFoundException("Cannot find the item with the uuid: " + id);
         }
+        // The featured services are built from the item metadata, so the caller must be able to read the item.
+        authorizeService.authorizeAction(context, item, Constants.READ);
 
         // Create the Featured Service list for the response.
         List<ClarinFeaturedService> featuredServiceList = new ArrayList<>();
@@ -311,7 +319,7 @@ public class ClarinRefBoxController {
     @RequestMapping(method = RequestMethod.GET, produces = "application/json")
     public ResponseEntity<RefBoxDTO> getRefboxInfo(
             @RequestParam(name = "handle") String handle,
-            HttpServletRequest request) throws SQLException {
+            HttpServletRequest request) throws SQLException, AuthorizeException {
 
         Context context = ContextUtil.obtainContext(request);
         if (context == null) {
@@ -323,6 +331,8 @@ public class ClarinRefBoxController {
             throw new UnprocessableEntityException("The handle does not resolve to an Item.");
         }
         Item item = (Item) dSpaceObject;
+        // The RefBox is built from the item metadata, so the caller must be able to read the item.
+        authorizeService.authorizeAction(context, item, Constants.READ);
 
         String title = itemService.getMetadataFirstValue(item, "dc", "title", null, DEFAULT_LANGUAGE);
         String displayText = buildDisplayText(context, item);

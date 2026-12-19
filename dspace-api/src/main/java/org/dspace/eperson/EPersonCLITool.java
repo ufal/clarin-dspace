@@ -409,6 +409,8 @@ public class EPersonCLITool {
                     eperson.setPassword(newHashedPassword.getHashString());
                     eperson.setSalt(newHashedPassword.getSaltString());
                     eperson.setDigestAlgorithm(newHashedPassword.getAlgorithm());
+                    // The personal access tokens of the user end with the old password
+                    ClarinServiceFactory.getInstance().getClarinTokenService().delete(context, eperson);
                     modified = true;
                 } else {
                     System.err.println(ERR_PASSWORD_NOMATCH);

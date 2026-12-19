@@ -14,6 +14,9 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -30,9 +33,13 @@ import java.util.List;
 
 import com.itextpdf.text.Image;
 import jakarta.mail.MessagingException;
+import org.dspace.authorize.factory.AuthorizeServiceFactory;
+import org.dspace.authorize.service.AuthorizeService;
 import org.dspace.content.Item;
 import org.dspace.content.clarin.MatomoReportSubscription;
 import org.dspace.content.service.ItemService;
+import org.dspace.core.Constants;
+import org.dspace.core.Context;
 import org.dspace.core.Email;
 import org.dspace.core.I18nUtil;
 import org.dspace.eperson.EPerson;
@@ -48,13 +55,21 @@ public class MatomoPDFExporterTest {
     private MockedStatic<Email> emailFactory;
     private MockedStatic<I18nUtil> i18n;
     private MockedStatic<MatomoPDFExporter> exporter;
+    private MockedStatic<AuthorizeServiceFactory> authorizeFactory;
+    private final AuthorizeService authorizeService = mock(AuthorizeService.class);
+    private final Context context = mock(Context.class);
     private final Email email = mock(Email.class);
 
     @Before
-    public void stubStaticCalls() {
+    public void stubStaticCalls() throws Exception {
         emailFactory = mockStatic(Email.class);
         emailFactory.when(() -> Email.getEmail(any())).thenReturn(email);
         i18n = mockStatic(I18nUtil.class);
+        AuthorizeServiceFactory factory = mock(AuthorizeServiceFactory.class);
+        when(factory.getAuthorizeService()).thenReturn(authorizeService);
+        authorizeFactory = mockStatic(AuthorizeServiceFactory.class);
+        authorizeFactory.when(AuthorizeServiceFactory::getInstance).thenReturn(factory);
+        when(authorizeService.authorizeActionBoolean(any(), any(), any(), anyInt(), anyBoolean())).thenReturn(true);
         // everything but the Matomo call runs for real
         exporter = mockStatic(MatomoPDFExporter.class, invocation ->
                 invocation.getMethod().getName().equals("generateItemReport") ? null : invocation.callRealMethod());
@@ -64,6 +79,7 @@ public class MatomoPDFExporterTest {
     public void releaseStaticMocks() {
         emailFactory.close();
         i18n.close();
+        authorizeFactory.close();
         exporter.close();
     }
 
@@ -103,7 +119,7 @@ public class MatomoPDFExporterTest {
                 .thenThrow(new IOException("Matomo is not reachable"));
 
         IllegalStateException e = assertThrows(IllegalStateException.class, () ->
-                MatomoPDFExporter.sendReports(List.of(subscription(broken), subscription(healthy)), false));
+                MatomoPDFExporter.sendReports(context, List.of(subscription(broken), subscription(healthy)), false));
 
         assertTrue("message does not give the number of failed reports: " + e.getMessage(),
                 e.getMessage().startsWith("1 of 2 "));
@@ -117,7 +133,7 @@ public class MatomoPDFExporterTest {
         exporter.when(() -> MatomoPDFExporter.generateItemReport(item))
                 .thenThrow(new FileNotFoundException("no statistics for that date"));
 
-        MatomoPDFExporter.sendReports(List.of(subscription(item)), false);
+        MatomoPDFExporter.sendReports(context, List.of(subscription(item)), false);
 
         verify(email, never()).send();
     }
@@ -143,7 +159,7 @@ public class MatomoPDFExporterTest {
         doThrow(new MessagingException("SMTP unreachable")).when(email).send();
 
         IllegalStateException e = assertThrows(IllegalStateException.class, () ->
-                MatomoPDFExporter.sendReports(List.of(subscription(item)), false));
+                MatomoPDFExporter.sendReports(context, List.of(subscription(item)), false));
 
         assertTrue("message does not count the failed report: " + e.getMessage(),
                 e.getMessage().startsWith("1 of 1 "));
@@ -152,10 +168,22 @@ public class MatomoPDFExporterTest {
 
     @Test
     public void runWithAllReportsGeneratedSucceeds() throws Exception {
-        MatomoPDFExporter.sendReports(List.of(subscription(item("123456789/1")), subscription(item("123456789/2"))),
-                false);
+        MatomoPDFExporter.sendReports(context,
+                List.of(subscription(item("123456789/1")), subscription(item("123456789/2"))), false);
 
         verify(email, times(2)).send();
+    }
+
+    @Test
+    public void subscriberWithoutReadAccessGetsNoReport() throws Exception {
+        Item hidden = item("123456789/1");
+        when(authorizeService.authorizeActionBoolean(any(), any(), eq(hidden), eq(Constants.READ), anyBoolean()))
+                .thenReturn(false);
+
+        MatomoPDFExporter.sendReports(context, List.of(subscription(hidden), subscription(item("123456789/2"))),
+                false);
+
+        verify(email, times(1)).send();
     }
 
     private static Item item(String handle) {

@@ -15,6 +15,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
 import org.dspace.app.rest.exception.DSpaceBadRequestException;
 import org.dspace.app.rest.exception.PasswordNotValidException;
+import org.dspace.app.rest.exception.RESTAuthorizationException;
 import org.dspace.app.rest.exception.UnprocessableEntityException;
 import org.dspace.app.rest.exception.WrongCurrentPasswordException;
 import org.dspace.app.rest.model.patch.JsonValueEvaluator;
@@ -23,6 +24,7 @@ import org.dspace.app.util.AuthorizeUtil;
 import org.dspace.authenticate.service.AuthenticationService;
 import org.dspace.authorize.AuthorizeException;
 import org.dspace.authorize.service.ValidatePasswordService;
+import org.dspace.content.service.clarin.ClarinTokenService;
 import org.dspace.core.Context;
 import org.dspace.eperson.EPerson;
 import org.dspace.eperson.factory.EPersonServiceFactory;
@@ -68,6 +70,9 @@ public class EPersonPasswordAddOperation<R> extends PatchOperation<R> {
     @Autowired
     private AuthenticationService authenticationService;
 
+    @Autowired
+    private ClarinTokenService clarinTokenService;
+
     @Override
     public R perform(Context context, R object, Operation operation) {
 
@@ -98,6 +103,7 @@ public class EPersonPasswordAddOperation<R> extends PatchOperation<R> {
         }
 
         ePersonService.setPassword(eperson, newPassword);
+        deleteAccessTokens(context, eperson);
 
         return object;
     }
@@ -131,6 +137,19 @@ public class EPersonPasswordAddOperation<R> extends PatchOperation<R> {
             accountService.deleteToken(context, token);
         } catch (SQLException | AuthorizeException e) {
             log.error("Failed to verify or delete the token for an EPerson patch", e);
+        }
+    }
+
+    /**
+     * The personal access tokens of the user end with the old password.
+     */
+    private void deleteAccessTokens(Context context, EPerson eperson) {
+        try {
+            clarinTokenService.delete(context, eperson);
+        } catch (AuthorizeException e) {
+            throw new RESTAuthorizationException(e);
+        } catch (SQLException e) {
+            throw new RuntimeException("Cannot delete the access tokens of EPerson " + eperson.getID(), e);
         }
     }
 

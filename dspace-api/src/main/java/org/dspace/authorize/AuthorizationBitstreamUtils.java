@@ -18,14 +18,17 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.dspace.content.Bitstream;
+import org.dspace.content.Bundle;
 import org.dspace.content.Item;
 import org.dspace.content.clarin.ClarinLicense;
 import org.dspace.content.clarin.ClarinLicenseResourceMapping;
 import org.dspace.content.service.BitstreamService;
 import org.dspace.content.service.clarin.ClarinLicenseResourceMappingService;
 import org.dspace.content.service.clarin.ClarinLicenseResourceUserAllowanceService;
+import org.dspace.core.Constants;
 import org.dspace.core.Context;
 import org.dspace.eperson.EPerson;
+import org.dspace.services.ConfigurationService;
 import org.dspace.services.model.Request;
 import org.dspace.utils.DSpace;
 import org.slf4j.Logger;
@@ -49,6 +52,15 @@ public class AuthorizationBitstreamUtils {
     ClarinLicenseResourceMappingService clarinLicenseResourceMappingService;
     @Autowired
     BitstreamService bitstreamService;
+    @Autowired
+    ConfigurationService configurationService;
+
+    /**
+     * Bundles with files generated from the ORIGINAL files (extracted text, thumbnails). Such a file has no Clarin
+     * license mapping of its own; the license of its ORIGINAL source file applies to it.
+     */
+    public static final String PROPERTY_DERIVATIVE_BUNDLES = "clarin.license.derivative.bundles";
+    private static final String[] DEFAULT_DERIVATIVE_BUNDLES = {"TEXT", "THUMBNAIL"};
 
     /**
      * Check if the current user is authorized to download the bitstream in the three steps:
@@ -77,7 +89,8 @@ public class AuthorizationBitstreamUtils {
             userID = currentUser.getID();
         }
 
-        UUID bitstreamUUID = bitstream.getID();
+        // The license of the ORIGINAL source file applies to a derived file (extracted text, thumbnail).
+        UUID bitstreamUUID = getLicenseSource(context, bitstream).getID();
         // 1. If the current user is submitter of the item where the current bitstream is -> the user is authorized.
         if (userIsSubmitter(context, bitstream, currentUser, userID)) {
             return true;
@@ -108,9 +121,13 @@ public class AuthorizationBitstreamUtils {
             return true;
         }
 
+        // The license of the ORIGINAL source file applies to a derived file (extracted text, thumbnail).
+        Bitstream bitstream = bitstreamService.find(context, bitstreamID);
+        UUID licenseSourceID = Objects.isNull(bitstream) ? bitstreamID : getLicenseSource(context, bitstream).getID();
+
         // Get ClarinLicenseResourceMapping where the bitstream is mapped with clarin license
         List<ClarinLicenseResourceMapping> clarinLicenseResourceMappings =
-                clarinLicenseResourceMappingService.findByBitstreamUUID(context, bitstreamID);
+                clarinLicenseResourceMappingService.findByBitstreamUUID(context, licenseSourceID);
 
         return licenseAllowsAnonymous(clarinLicenseResourceMappings);
     }
@@ -137,6 +154,90 @@ public class AuthorizationBitstreamUtils {
             return true;
         }
         return false;
+    }
+
+    /**
+     * The bitstream whose Clarin license governs access to the given bitstream.
+     * <ul>
+     *     <li>A bitstream with its own license mapping: itself.</li>
+     *     <li>A file in a derivative bundle (see {@link #PROPERTY_DERIVATIVE_BUNDLES}) of an item that has licensed
+     *     ORIGINAL files: the ORIGINAL file its name was derived from ({@code a.pdf} gives {@code a.pdf.txt} and
+     *     {@code a.pdf.jpg}). If no ORIGINAL file matches, the ORIGINAL file with the strictest license, so that
+     *     a derived file is never less protected than its source.</li>
+     *     <li>Anything else: itself.</li>
+     * </ul>
+     *
+     * @param context   DSpace context object
+     * @param bitstream the bitstream that is accessed
+     * @return the bitstream whose license applies
+     */
+    public Bitstream getLicenseSource(Context context, Bitstream bitstream) throws SQLException {
+        if (CollectionUtils.isNotEmpty(clarinLicenseResourceMappingService.findByBitstreamUUID(context,
+                bitstream.getID()))) {
+            return bitstream;
+        }
+        String[] derivativeBundles = configurationService.getArrayProperty(PROPERTY_DERIVATIVE_BUNDLES,
+                DEFAULT_DERIVATIVE_BUNDLES);
+        for (Bundle bundle : bitstream.getBundles()) {
+            if (!StringUtils.equalsAnyIgnoreCase(bundle.getName(), derivativeBundles)) {
+                continue;
+            }
+            for (Item item : bundle.getItems()) {
+                Bitstream source = findLicenseSourceInItem(context, item, bitstream.getName());
+                if (Objects.nonNull(source)) {
+                    return source;
+                }
+            }
+        }
+        return bitstream;
+    }
+
+    private Bitstream findLicenseSourceInItem(Context context, Item item, String derivativeName)
+            throws SQLException {
+        Bitstream nameMatch = null;
+        Bitstream strictest = null;
+        int strictestRank = -1;
+        for (Bundle original : item.getBundles(Constants.CONTENT_BUNDLE_NAME)) {
+            for (Bitstream candidate : original.getBitstreams()) {
+                String candidateName = candidate.getName();
+                if (StringUtils.isNotEmpty(candidateName) && StringUtils.startsWith(derivativeName,
+                        candidateName + ".") && (nameMatch == null ||
+                        candidateName.length() > nameMatch.getName().length())) {
+                    nameMatch = candidate;
+                }
+                List<ClarinLicenseResourceMapping> mappings =
+                        clarinLicenseResourceMappingService.findByBitstreamUUID(context, candidate.getID());
+                if (CollectionUtils.isNotEmpty(mappings) && Objects.nonNull(mappings.get(0))
+                        && Objects.nonNull(mappings.get(0).getLicense())) {
+                    int rank = strictnessRank(mappings.get(0).getLicense().getConfirmation());
+                    if (rank > strictestRank) {
+                        strictestRank = rank;
+                        strictest = candidate;
+                    }
+                }
+            }
+        }
+        if (Objects.isNull(strictest)) {
+            // no ORIGINAL file of the item has a license
+            return null;
+        }
+        return Objects.nonNull(nameMatch) ? nameMatch : strictest;
+    }
+
+    private static int strictnessRank(Confirmation confirmation) {
+        if (Objects.isNull(confirmation)) {
+            return 0;
+        }
+        switch (confirmation) {
+            case ASK_ALWAYS:
+                return 3;
+            case ASK_ONLY_ONCE:
+                return 2;
+            case ALLOW_ANONYMOUS:
+                return 1;
+            default:
+                return 0;
+        }
     }
 
     private boolean userIsSubmitter(Context context, Bitstream bitstream, EPerson currentUser, UUID userID) {

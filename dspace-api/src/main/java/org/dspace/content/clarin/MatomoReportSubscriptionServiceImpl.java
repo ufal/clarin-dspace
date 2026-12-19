@@ -17,6 +17,7 @@ import org.dspace.content.Item;
 import org.dspace.content.dao.ItemDAO;
 import org.dspace.content.dao.clarin.MatomoReportSubscriptionDAO;
 import org.dspace.content.service.clarin.MatomoReportSubscriptionService;
+import org.dspace.core.Constants;
 import org.dspace.core.Context;
 import org.springframework.beans.factory.annotation.Autowired;
 
@@ -77,6 +78,8 @@ public class MatomoReportSubscriptionServiceImpl implements MatomoReportSubscrip
     @Override
     public MatomoReportSubscription subscribe(Context context, Item item) throws SQLException, AuthorizeException {
         MatomoReportSubscription matomoReportSubscription = findByItem(context, item);
+        // The report contains the item title and its statistics, so only readers of the item may subscribe.
+        authorizeService.authorizeAction(context, item, Constants.READ);
 
         if (matomoReportSubscription != null) {
             // already subscribed

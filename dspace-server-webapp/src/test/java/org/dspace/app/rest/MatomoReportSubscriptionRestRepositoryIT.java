@@ -21,6 +21,7 @@ import java.util.List;
 import org.dspace.app.rest.test.AbstractControllerIntegrationTest;
 import org.dspace.builder.CollectionBuilder;
 import org.dspace.builder.CommunityBuilder;
+import org.dspace.builder.GroupBuilder;
 import org.dspace.builder.ItemBuilder;
 import org.dspace.content.Collection;
 import org.dspace.content.Community;
@@ -28,6 +29,7 @@ import org.dspace.content.Item;
 import org.dspace.content.clarin.MatomoReportSubscription;
 import org.dspace.content.service.clarin.MatomoReportSubscriptionService;
 import org.dspace.eperson.EPerson;
+import org.dspace.eperson.Group;
 import org.hamcrest.Matcher;
 import org.hamcrest.Matchers;
 import org.junit.Before;
@@ -272,5 +274,26 @@ public class MatomoReportSubscriptionRestRepositoryIT extends AbstractController
         getClient(adminToken).perform(get(URL_PREFIX))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.page.totalElements", is(expectedCount)));
+    }
+
+    @Test
+    public void testSubscribeToItemWithoutReadAccessIsRefused() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Group readers = GroupBuilder.createGroup(context).withName("Matomo readers").build();
+        Item privateItem = ItemBuilder.createItem(context, publicItem1.getOwningCollection())
+                .withTitle("Private item")
+                .withReaderGroup(readers)
+                .build();
+        context.restoreAuthSystemState();
+
+        String subscribePrivateUrl = URL_PREFIX + "/item/" + privateItem.getID() + "/subscribe";
+        getClient(userToken).perform(post(subscribePrivateUrl))
+                .andExpect(status().isForbidden());
+        checkSubscriptions(0);
+
+        // admin may still subscribe
+        getClient(adminToken).perform(post(subscribePrivateUrl))
+                .andExpect(status().isOk());
+        checkSubscriptions(1);
     }
 }

@@ -18,6 +18,7 @@ import java.util.List;
 
 import jakarta.servlet.http.HttpServletRequest;
 import org.dspace.app.rest.utils.ContextUtil;
+import org.dspace.authorize.service.AuthorizeService;
 import org.dspace.content.Item;
 import org.dspace.content.MetadataValue;
 import org.dspace.content.service.ItemService;
@@ -47,6 +48,9 @@ public class ClarinRefBoxControllerTest {
 
     @Mock
     private ConfigurationService configurationService;
+
+    @Mock
+    private AuthorizeService authorizeService;
 
     @InjectMocks
     private ClarinRefBoxController controller;

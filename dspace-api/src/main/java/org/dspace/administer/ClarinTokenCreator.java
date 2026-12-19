@@ -18,6 +18,9 @@ import java.util.UUID;
 
 import jakarta.mail.MessagingException;
 import org.apache.commons.cli.ParseException;
+import org.apache.commons.lang3.StringUtils;
+import org.dspace.authorize.AuthorizeException;
+import org.dspace.authorize.factory.AuthorizeServiceFactory;
 import org.dspace.content.clarin.ClarinToken;
 import org.dspace.content.factory.ClarinServiceFactory;
 import org.dspace.content.service.clarin.ClarinTokenService;
@@ -136,6 +139,12 @@ public class ClarinTokenCreator extends DSpaceRunnable<ClarinTokenConfiguration>
     }
 
     protected void performCreate(Context context, EPerson ePerson) throws Exception {
+        // Only an administrator may send the new token to another address than the owner's own e-mail.
+        if (email != null && !StringUtils.equalsIgnoreCase(email, ePerson.getEmail()) &&
+                !AuthorizeServiceFactory.getInstance().getAuthorizeService().isAdmin(context)) {
+            throw new AuthorizeException("The token can be sent only to your own e-mail address");
+        }
+
         String token = clarinTokenService.createToken(context, ePerson, expirationDate);
 
         log.debug("Clarin Token created: {}", getMaskedToken(token));
