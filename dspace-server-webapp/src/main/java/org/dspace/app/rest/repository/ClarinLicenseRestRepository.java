@@ -30,16 +30,10 @@ import org.dspace.app.rest.exception.PaginationException;
 import org.dspace.app.rest.exception.UnprocessableEntityException;
 import org.dspace.app.rest.model.ClarinLicenseLabelRest;
 import org.dspace.app.rest.model.ClarinLicenseRest;
-import org.dspace.app.rest.model.patch.Operation;
-import org.dspace.app.rest.model.patch.Patch;
 import org.dspace.authorize.AuthorizeException;
-import org.dspace.content.Item;
-import org.dspace.content.WorkspaceItem;
 import org.dspace.content.clarin.ClarinLicense;
 import org.dspace.content.clarin.ClarinLicenseLabel;
 import org.dspace.content.clarin.ClarinUserRegistration;
-import org.dspace.content.service.ItemService;
-import org.dspace.content.service.WorkspaceItemService;
 import org.dspace.content.service.clarin.ClarinLicenseService;
 import org.dspace.content.service.clarin.ClarinUserRegistrationService;
 import org.dspace.core.Context;
@@ -68,12 +62,6 @@ public class ClarinLicenseRestRepository extends DSpaceRestRepository<ClarinLice
     ClarinLicenseService clarinLicenseService;
     @Autowired
     ClarinUserRegistrationService userRegistrationService;
-
-    @Autowired
-    WorkspaceItemService wis;
-
-    @Autowired
-    ItemService itemService;
 
     @Override
     @PreAuthorize("permitAll()")
@@ -193,18 +181,6 @@ public class ClarinLicenseRestRepository extends DSpaceRestRepository<ClarinLice
         clarinLicenseService.update(context, clarinLicense);
         // return
         return converter.toRest(clarinLicense, utils.obtainProjection());
-    }
-
-    @Override
-    public void patch(Context context, HttpServletRequest request, String apiCategory, String model, Integer id,
-                                   Patch patch) throws SQLException, AuthorizeException {
-        // load
-        List<Operation> operations = patch.getOperations();
-        WorkspaceItem source = wis.find(context, id);
-        Item item = source.getItem();
-        itemService.setMetadataSingleValue(context, item, "dc", "rights","license", null, "license");
-        itemService.update(context, item);
-        wis.update(context, source);
     }
 
     @Override

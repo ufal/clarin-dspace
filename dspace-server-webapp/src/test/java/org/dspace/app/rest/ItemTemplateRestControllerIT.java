@@ -33,8 +33,10 @@ import org.dspace.app.rest.test.AbstractControllerIntegrationTest;
 import org.dspace.builder.CollectionBuilder;
 import org.dspace.builder.CommunityBuilder;
 import org.dspace.builder.GroupBuilder;
+import org.dspace.builder.ItemBuilder;
 import org.dspace.builder.ResourcePolicyBuilder;
 import org.dspace.content.Collection;
+import org.dspace.content.Item;
 import org.dspace.core.Constants;
 import org.hamcrest.Matchers;
 import org.junit.Before;
@@ -287,6 +289,21 @@ public class ItemTemplateRestControllerIT extends AbstractControllerIntegrationT
     public void getTemplateItemFromItemIdNonexisting() throws Exception {
         String tokenEperson = getAuthToken(eperson.getEmail(), password);
         getClient(tokenEperson).perform(get(getTemplateItemUrlTemplate("16a4b65b-3b3f-4ef5-8058-ef6f5a653ef9")))
+                               .andExpect(status().isNotFound());
+    }
+
+    @Test
+    public void getTemplateItemFromItemIdOfRegularItem() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Item item = ItemBuilder.createItem(context, childCollection).withTitle("Regular item").build();
+        context.restoreAuthSystemState();
+        String itemUrl = getTemplateItemUrlTemplate(item.getID().toString());
+
+        // the permission plugin lets non-template items through, so the endpoint itself must answer 404
+        getClient().perform(get(itemUrl))
+                   .andExpect(status().isNotFound());
+        String tokenEperson = getAuthToken(eperson.getEmail(), password);
+        getClient(tokenEperson).perform(get(itemUrl))
                                .andExpect(status().isNotFound());
     }
 
