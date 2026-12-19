@@ -30,12 +30,14 @@ import net.handle.hdllib.ScanCallback;
 import net.handle.hdllib.Util;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.logging.log4j.Logger;
+import org.dspace.authorize.factory.AuthorizeServiceFactory;
 import org.dspace.content.DCDate;
 import org.dspace.content.DSpaceObject;
 import org.dspace.content.Item;
 import org.dspace.content.MetadataValue;
 import org.dspace.content.factory.ContentServiceFactory;
 import org.dspace.content.service.ItemService;
+import org.dspace.core.Constants;
 import org.dspace.core.Context;
 import org.dspace.handle.factory.HandleClarinServiceFactory;
 import org.dspace.handle.factory.HandleServiceFactory;
@@ -249,16 +251,23 @@ public class HandlePlugin implements HandleStorage {
     ////////////////////////////////////////
 
     /**
-     * Resolve the given handle to DSpace object.
+     * Resolve the given handle to the DSpace object whose metadata goes into the handle record.
+     * The record has the metadata of an item only when the item is archived and has anonymous READ.
      *
-     * @param context the context
+     * @param context the context, without a current user
      * @param handle the handle to resolve
-     * @return the resolved DSpaceObject
+     * @return the resolved DSpaceObject, or null if its metadata does not belong into the record
      * @throws HandleException if an error occurs during resolution
      */
     private static DSpaceObject resolveHandleToObject(Context context, String handle) throws HandleException {
         try {
-            return handleClarinService.resolveToObject(context, handle);
+            DSpaceObject dso = handleClarinService.resolveToObject(context, handle);
+            if (dso instanceof Item && (!((Item) dso).isArchived()
+                    || !AuthorizeServiceFactory.getInstance().getAuthorizeService()
+                        .authorizeActionBoolean(context, dso, Constants.READ))) {
+                return null;
+            }
+            return dso;
         } catch (Exception e) {
             if (log.isDebugEnabled()) {
                 log.debug("Exception in resolveHandleToObject", e);
