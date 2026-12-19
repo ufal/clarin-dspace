@@ -83,6 +83,11 @@ RUN apt-get update \
 EXPOSE 8080 8010
 # Give java extra memory (2GB)
 ENV JAVA_OPTS=-Xmx2000m
+# Default connect (10 s) and read (60 s, waiting for data) timeouts of the JDK's HTTP client for calls that don't
+# set their own, e.g. the CLARIN OIDC calls to the provider (discovery, JWKS, token, UserInfo), EPIC PID minting,
+# Matomo: without them, a remote server that accepts the connection but never answers blocks the thread forever.
+# The java launcher reads JDK_JAVA_OPTIONS itself, so a deployment that sets its heap in JAVA_TOOL_OPTIONS keeps them.
+ENV JDK_JAVA_OPTIONS="-Dsun.net.client.defaultConnectTimeout=10000 -Dsun.net.client.defaultReadTimeout=60000"
 USER dspace
 # On startup, run DSpace Runnable JAR (uses the "dspace.dir" setting defined in "dspace__P__dir" env variable)
 ENTRYPOINT ["java", "-jar", "webapps/server-boot.jar"]

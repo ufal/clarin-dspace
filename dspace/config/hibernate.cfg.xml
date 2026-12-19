@@ -97,6 +97,7 @@
         <mapping class="org.dspace.content.clarin.ClarinUserMetadata"/>
         <mapping class="org.dspace.content.clarin.ClarinVerificationToken"/>
         <mapping class="org.dspace.content.clarin.ClarinToken"/>
+        <mapping class="org.dspace.content.clarin.AuthenticationIdentity"/>
         <mapping class="org.dspace.content.clarin.MatomoReportSubscription"/>
 
         <mapping class="org.dspace.app.requestitem.RequestItem"/>

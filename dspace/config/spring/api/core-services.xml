@@ -157,6 +157,8 @@
 
     <!-- OIDC Authentication -->
     <bean class="org.dspace.authenticate.OidcAuthenticationBean" id="oidcAuthentication"/>
+    <!-- The CLARIN OIDC authentication, used by the org.dspace.authenticate.clarin.ClarinOidcAuthentication plugin -->
+    <bean class="org.dspace.authenticate.clarin.ClarinOidcAuthenticationBean" id="clarinOidcAuthentication"/>
     <bean class="org.dspace.authenticate.oidc.impl.OidcClientImpl" />
 
     <bean class="org.dspace.authorize.ValidatePasswordServiceImpl"/>
@@ -201,6 +203,7 @@
     <bean class="org.dspace.content.clarin.ClarinWorkspaceItemServiceImpl"/>
     <bean class="org.dspace.content.clarin.MatomoReportSubscriptionServiceImpl"/>
     <bean class="org.dspace.content.clarin.ClarinTokenServiceImpl"/>
+    <bean class="org.dspace.content.clarin.AuthenticationIdentityServiceImpl"/>
     <bean class="org.dspace.authorize.AuthorizationBitstreamUtils"/>
     <bean class="org.dspace.handle.HandleClarinServiceImpl"/>
     <bean class="org.dspace.handle.EpicHandleServiceImpl"/>
