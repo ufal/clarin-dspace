@@ -41,6 +41,7 @@ import java.io.InputStream;
 import java.sql.SQLException;
 import java.time.Period;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -110,6 +111,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.MvcResult;
 
 public class ItemRestRepositoryIT extends AbstractControllerIntegrationTest {
+
+    private static final List<String> TOMBSTONE_METADATA = List.of("dc.title", "dc.contributor.author",
+            "dc.contributor.other", "local.withdrawn.reason", "dc.relation.isreplacedby");
 
     @Autowired
     private VersioningService versioningService;
@@ -480,13 +484,13 @@ public class ItemRestRepositoryIT extends AbstractControllerIntegrationTest {
         getClient(collectionAdmintoken).perform(get("/api/core/items/" + administeredItem.getID())
                 .param("projection", "full"))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.metadata").isNotEmpty());
+            .andExpect(jsonPath("$.metadata['dc.subject'][0].value", is("ExtraEntry")));
 
-        // No metadata is retrieved since user is not administering the item's collection
+        // Only the tombstone metadata are retrieved since user is not administering the item's collection
         getClient().perform(get("/api/core/items/" + nonAdministeredItem.getID())
             .param("projection", "full"))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.metadata").isEmpty());
+            .andExpect(jsonPath("$.metadata.keys()", Matchers.everyItem(Matchers.in(TOMBSTONE_METADATA))));
 
 
     }
@@ -4152,6 +4156,37 @@ public class ItemRestRepositoryIT extends AbstractControllerIntegrationTest {
         context.restoreAuthSystemState();
     }
 
+    /**
+     * Only an administrator sees all metadata of a withdrawn item. Others get what the tombstone page shows.
+     */
+    @Test
+    public void withdrawnItemShowsOnlyTheTombstoneMetadata() throws Exception {
+        context.turnOffAuthorisationSystem();
+        parentCommunity = CommunityBuilder.createCommunity(context).build();
+        Collection collection = CollectionBuilder.createCollection(context, parentCommunity).build();
+        Item item = ItemBuilder.createItem(context, collection)
+                               .withTitle("Withdrawn item")
+                               .withAuthor("Doe, John")
+                               .withSubject("Subject")
+                               .withMetadata("local", "withdrawn", "reason", "Wrong data")
+                               .withMetadata("dc", "relation", "isreplacedby", "http://hdl.handle.net/123/456")
+                               .withMetadata("local", "approximateDate", "issued", "2020")
+                               .withdrawn()
+                               .build();
+        context.restoreAuthSystemState();
+
+        for (String token : Arrays.asList(null, getAuthToken(eperson.getEmail(), password))) {
+            getClient(token).perform(get("/api/core/items/" + item.getID()))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.metadata.keys()", Matchers.containsInAnyOrder("dc.title",
+                                    "dc.contributor.author", "local.withdrawn.reason", "dc.relation.isreplacedby")));
+        }
+        getClient(getAuthToken(admin.getEmail(), password)).perform(get("/api/core/items/" + item.getID()))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.metadata['dc.subject'][0].value", is("Subject")))
+                        .andExpect(jsonPath("$.metadata['dc.date.issued'][0].value", is("2020")));
+    }
+
     @Test
     public void findWithdrawnItemTest() throws Exception {
         context.turnOffAuthorisationSystem();
@@ -4235,7 +4270,7 @@ public class ItemRestRepositoryIT extends AbstractControllerIntegrationTest {
                  .andExpect(jsonPath("$.uuid", Matchers.is(item.getID().toString())))
                  .andExpect(jsonPath("$.name", Matchers.is(item.getName())))
                  .andExpect(jsonPath("$.handle", Matchers.is(item.getHandle())))
-                 .andExpect(jsonPath("$.metadata").isEmpty())
+                 .andExpect(jsonPath("$.metadata.keys()", Matchers.everyItem(Matchers.in(TOMBSTONE_METADATA))))
                  .andExpect(jsonPath("$.withdrawn", Matchers.is(true)))
                  .andExpect(jsonPath("$.inArchive", Matchers.is(false)))
                  .andExpect(jsonPath("$._links.self.href",
@@ -4268,7 +4303,7 @@ public class ItemRestRepositoryIT extends AbstractControllerIntegrationTest {
                    .andExpect(jsonPath("$.uuid", Matchers.is(item.getID().toString())))
                    .andExpect(jsonPath("$.name", Matchers.is(item.getName())))
                    .andExpect(jsonPath("$.handle", Matchers.is(item.getHandle())))
-                   .andExpect(jsonPath("$.metadata").isEmpty())
+                   .andExpect(jsonPath("$.metadata.keys()", Matchers.everyItem(Matchers.in(TOMBSTONE_METADATA))))
                    .andExpect(jsonPath("$.withdrawn", Matchers.is(true)))
                    .andExpect(jsonPath("$.inArchive", Matchers.is(false)))
                    .andExpect(jsonPath("$._links.self.href",

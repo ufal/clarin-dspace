@@ -30,7 +30,6 @@ import org.dspace.core.Context;
 import org.dspace.discovery.IndexableObject;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
-import org.springframework.util.ObjectUtils;
 
 /**
  * This is the converter from/to the Item in the DSpace API data model and the
@@ -50,6 +49,8 @@ public class ItemConverter
     private ClarinItemService clarinItemService;
 
     private static final Logger log = org.apache.logging.log4j.LogManager.getLogger(ItemConverter.class);
+    private static final List<String> TOMBSTONE_METADATA = List.of("dc.title", "dc.contributor.author",
+            "dc.contributor.other", "local.withdrawn.reason", "dc.relation.isreplacedby");
 
     @Override
     public ItemRest convert(Item obj, Projection projection) {
@@ -85,7 +86,8 @@ public class ItemConverter
 
         Context context = ContextUtil.obtainCurrentRequestContext();
         try {
-            if (metadataExposureService.isHidden(context, "dc", "date", "issued", source)) {
+            if (showsTombstone(context, source)
+                    || metadataExposureService.isHidden(context, "dc", "date", "issued", source)) {
                 return;
             }
         } catch (SQLException e) {
@@ -116,27 +118,12 @@ public class ItemConverter
         List<MetadataValue> fullList = itemService.getMetadata(obj, Item.ANY, Item.ANY, Item.ANY, Item.ANY, true);
         List<MetadataValue> returnList = new LinkedList<>();
         try {
-            if (obj.isWithdrawn() && (Objects.isNull(context) ||
-                    Objects.isNull(context.getCurrentUser()) ||
-                    !authorizeService.isAdmin(context, obj)) &&
-                    ObjectUtils.isEmpty(itemService
-                            .getMetadataByMetadataString(obj, "local.withdrawn.reason"))) {
-                // if the item is withdrawn and is replaced the item could have a tombstone -
-                // return message for the tombstone
-                List<MetadataValue> isReplacedBy =
-                        itemService.getMetadataByMetadataString(obj, "dc.relation.isreplacedby");
-                if (!ObjectUtils.isEmpty(isReplacedBy)) {
-                    ArrayList<MetadataValue> allowedMetadataValues = new ArrayList<>();
-                    allowedMetadataValues.addAll(isReplacedBy);
-                    // Add authors to the tombstone
-                    allowedMetadataValues.addAll(
-                            itemService.getMetadataByMetadataString(obj, "dc.contributor.author"));
-                    allowedMetadataValues.addAll(
-                            itemService.getMetadataByMetadataString(obj, "dc.contributor.other"));
-                    return new MetadataValueList(allowedMetadataValues);
-                } else {
-                    return new MetadataValueList(List.of());
+            if (showsTombstone(context, obj)) {
+                List<MetadataValue> tombstone = new ArrayList<>();
+                for (String field : TOMBSTONE_METADATA) {
+                    tombstone.addAll(itemService.getMetadataByMetadataString(obj, field));
                 }
+                return new MetadataValueList(tombstone);
             }
             if (context != null && (authorizeService.isAdmin(context) || itemService.canEdit(context, obj))) {
                 return new MetadataValueList(fullList);
@@ -154,6 +141,14 @@ public class ItemConverter
             log.error("Error filtering item metadata based on permissions", e);
         }
         return new MetadataValueList(returnList);
+    }
+
+    /**
+     * A withdrawn item shows only what its tombstone page needs, except to an administrator of the item.
+     */
+    private boolean showsTombstone(Context context, Item item) throws SQLException {
+        return item.isWithdrawn() && (Objects.isNull(context) || Objects.isNull(context.getCurrentUser())
+                || !authorizeService.isAdmin(context, item));
     }
 
     @Override
