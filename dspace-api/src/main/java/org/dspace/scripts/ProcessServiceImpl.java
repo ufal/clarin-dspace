@@ -143,6 +143,9 @@ public class ProcessServiceImpl implements ProcessService {
 
     @Override
     public void start(Context context, Process process) throws SQLException, AuthorizeException {
+        if (!authorizeActionBoolean(context, process)) {
+            throw new AuthorizeException("Cannot update process " + process.getID());
+        }
         process.setProcessStatus(ProcessStatus.RUNNING);
         process.setStartTime(Instant.now());
         update(context, process);
@@ -153,6 +156,9 @@ public class ProcessServiceImpl implements ProcessService {
 
     @Override
     public void fail(Context context, Process process) throws SQLException, AuthorizeException {
+        if (!authorizeActionBoolean(context, process)) {
+            throw new AuthorizeException("Cannot update process " + process.getID());
+        }
         process.setProcessStatus(ProcessStatus.FAILED);
         process.setFinishedTime(Instant.now());
         update(context, process);
@@ -163,6 +169,9 @@ public class ProcessServiceImpl implements ProcessService {
 
     @Override
     public void complete(Context context, Process process) throws SQLException, AuthorizeException {
+        if (!authorizeActionBoolean(context, process)) {
+            throw new AuthorizeException("Cannot update process " + process.getID());
+        }
         process.setProcessStatus(ProcessStatus.COMPLETED);
         process.setFinishedTime(Instant.now());
         update(context, process);

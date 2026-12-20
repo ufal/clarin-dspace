@@ -15,8 +15,10 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.Objects;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -226,7 +228,7 @@ public class HttpHeadersInitializer {
         }
 
         // If-Unmodified-Since header should be greater than LastModified. If not, then return 412.
-        long ifUnmodifiedSince = readDateHeader(IF_UNMODIFIED_SINCE);
+        long ifUnmodifiedSince = isNull(ifMatch) ? readDateHeader(IF_UNMODIFIED_SINCE) : -1;
         if (ifUnmodifiedSince != -1 && ifUnmodifiedSince + 1000 <= lastModified) {
             log.debug("If-Unmodified-Since header should be greater than LastModified. If not, then return 412.");
             response.sendError(HttpServletResponse.SC_PRECONDITION_FAILED);
@@ -284,7 +286,7 @@ public class HttpHeadersInitializer {
     }
 
     /**
-     * Compare an If-Match, If-None-Match or If-Range header against our ETag (RFC 9110 section 8.8.3.2).
+     * Compare an If-Match or If-None-Match header against our ETag (RFC 9110 section 8.8.3.2).
      * Missing quotes are tolerated so that clients which drop them keep working.
      *
      * @param matchHeader the header value, which may list several entity tags
@@ -294,7 +296,7 @@ public class HttpHeadersInitializer {
         if (ANY_ETAG.equals(matchHeader.trim())) {
             return true;
         }
-        for (String value : matchHeader.split(",")) {
+        for (String value : splitEntityTags(matchHeader)) {
             String entityTag = value.trim();
             if (entityTag.startsWith(WEAK_ETAG_PREFIX)) {
                 if (!weakAllowed) {
@@ -309,6 +311,32 @@ public class HttpHeadersInitializer {
         return false;
     }
 
+    /** Split on commas outside paired quotes, dropping trailing empty tags as String.split(",") does. */
+    private static Deque<String> splitEntityTags(String header) {
+        Deque<String> tags = new ArrayDeque<>();
+        int end = header.length();
+        while (end > 0 && header.charAt(end - 1) == ',') {
+            end--;
+        }
+        int start = 0;
+        for (int i = 0; i < end; i++) {
+            char c = header.charAt(i);
+            if (c == '"') {
+                int closingQuote = header.indexOf('"', i + 1);
+                if (closingQuote != -1) {
+                    i = closingQuote;
+                }
+            } else if (c == ',') {
+                tags.addLast(header.substring(start, i));
+                start = i + 1;
+            }
+        }
+        if (end > 0 || header.isEmpty()) {
+            tags.addLast(header.substring(start, end));
+        }
+        return tags;
+    }
+
     /**
      * If-Range carries the ETag or the Last-Modified date the client already has, and the range
      * only applies while that still matches (RFC 9110 section 13.1.5).
@@ -316,7 +344,9 @@ public class HttpHeadersInitializer {
     private boolean ifRangeStillHolds(String ifRange) {
         long ifRangeDate = FastHttpDateFormat.parseDate(ifRange);
         if (ifRangeDate == -1) {
-            return matchesChecksum(ifRange, false);
+            String entityTag = ifRange.trim();
+            return StringUtils.isNotBlank(checksum)
+                && (entityTag.equals(quotedChecksum()) || entityTag.equals(checksum));
         }
         // an HTTP date carries whole seconds only, so compare against the date we sent
         return lastModified > 0 && ifRangeDate == lastModified / 1000 * 1000;

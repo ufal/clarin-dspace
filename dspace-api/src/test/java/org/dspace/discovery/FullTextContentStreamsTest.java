@@ -13,6 +13,8 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
@@ -480,6 +482,28 @@ public class FullTextContentStreamsTest {
         assertEquals("Text must be indexed when every ORIGINAL file is public", "doc.pdf.txt", streams.getName());
     }
 
+    @Test
+    public void testSourceAccessIsCheckedOncePerItem() throws Exception {
+        UUID publicId = UUID.randomUUID();
+        UUID otherId = UUID.randomUUID();
+        when(publicOriginalBitstream.getID()).thenReturn(publicId);
+        when(otherOriginalBitstream.getID()).thenReturn(otherId);
+        when(item.getBundles()).thenReturn(Arrays.asList(originalBundle, textBundle));
+        when(originalBundle.getBitstreams()).thenReturn(Arrays.asList(publicOriginalBitstream, otherOriginalBitstream));
+        when(textBundle.getBitstreams()).thenReturn(Arrays.asList(textBitstream1, textBitstream2, textBitstream3));
+        when(authorizeService.getPoliciesActionFilter(null, otherOriginalBitstream, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
+
+        streams.init(item);
+
+        assertEquals("Full Text 1;Full Text 2;Full Text 3", streams.getName());
+
+        verify(authorizeService, times(1)).getPoliciesActionFilter(null, publicOriginalBitstream, Constants.READ);
+        verify(clarinLicenseResourceMappingService, times(1)).findByBitstreamUUID(null, publicId);
+        verify(authorizeService, times(1)).getPoliciesActionFilter(null, otherOriginalBitstream, Constants.READ);
+        verify(clarinLicenseResourceMappingService, times(1)).findByBitstreamUUID(null, otherId);
+    }
+
     /**
      * Anonymous may read the ORIGINAL file and doc.pdf.txt, and the ORIGINAL file has a license mapping.
      */
@@ -576,9 +600,55 @@ public class FullTextContentStreamsTest {
     }
 
     @Test
+    public void testUploadedTextWithUnrelatedIsFormatOfIsIndexed() throws Exception {
+        when(derivedTextBitstream.getName()).thenReturn("doc.pdf.txt");
+        when(sourceBitstream.getName()).thenReturn("doc.pdf");
+
+        when(item.getBundles()).thenReturn(Arrays.asList(originalBundle, textBundle));
+        when(originalBundle.getBitstreams()).thenReturn(Arrays.asList(sourceBitstream));
+        when(textBundle.getBitstreams()).thenReturn(Arrays.asList(derivedTextBitstream));
+
+        lenient().when(bitstreamService.getMetadataFirstValue(derivedTextBitstream, "dc", "relation", "isformatof",
+                Item.ANY)).thenReturn("https://example.org/ocr/doc");
+        lenient().when(sourceBitstream.getChecksumAlgorithm()).thenReturn("MD5");
+        lenient().when(sourceBitstream.getChecksum()).thenReturn("abc");
+        lenient().when(authorizeService.getPoliciesActionFilter(null, derivedTextBitstream, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
+        lenient().when(authorizeService.getPoliciesActionFilter(null, sourceBitstream, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
+
+        streams.init(item);
+
+        assertEquals("Public uploaded text with a source URI should be indexed", "doc.pdf.txt", streams.getName());
+    }
+
+    @Test
+    public void testRestrictedTextWithChecksumButNoFilterProvenanceIsNotIndexed() throws Exception {
+        restrictTextBundle();
+        when(derivedTextBitstream.getName()).thenReturn("doc.pdf.txt");
+        when(sourceBitstream.getName()).thenReturn("doc.pdf");
+
+        when(item.getBundles()).thenReturn(Arrays.asList(originalBundle, textBundle));
+        when(originalBundle.getBitstreams()).thenReturn(Arrays.asList(sourceBitstream));
+        when(textBundle.getBitstreams()).thenReturn(Arrays.asList(derivedTextBitstream));
+
+        lenient().when(bitstreamService.getMetadataFirstValue(derivedTextBitstream, "dc", "relation", "isformatof",
+                Item.ANY)).thenReturn("MD5:abc");
+        lenient().when(sourceBitstream.getChecksumAlgorithm()).thenReturn("MD5");
+        lenient().when(sourceBitstream.getChecksum()).thenReturn("abc");
+        lenient().when(authorizeService.getPoliciesActionFilter(null, sourceBitstream, Constants.READ))
+            .thenReturn(Collections.singletonList(anonymousReadPolicy));
+
+        streams.init(item);
+
+        assertTrue("A matching checksum alone must not make admin-only uploaded text public", streams.isEmpty());
+    }
+
+    @Test
     public void testRestrictedTextBundleIsNotIndexedWithoutRecordedSourceChecksum() throws Exception {
         restrictTextBundle();
         when(derivedTextBitstream.getName()).thenReturn("doc.pdf.txt");
+        givenRecordedSourceChecksum(derivedTextBitstream, null);
         when(sourceBitstream.getName()).thenReturn("doc.pdf");
 
         when(item.getBundles()).thenReturn(Arrays.asList(originalBundle, textBundle));
@@ -712,6 +782,8 @@ public class FullTextContentStreamsTest {
 
     // what the media filter records on the text it extracts
     private void givenRecordedSourceChecksum(Bitstream text, String recordedChecksum) {
+        when(text.getSource())
+            .thenReturn("Written by FormatFilter org.dspace.app.mediafilter.TikaTextExtractionFilter");
         when(bitstreamService.getMetadataFirstValue(text, "dc", "relation", "isformatof", Item.ANY))
             .thenReturn(recordedChecksum);
     }

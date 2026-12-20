@@ -13,6 +13,7 @@ import static org.dspace.app.rest.repository.ClarinLicenseRestRepository.OPERATI
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URISyntaxException;
 import java.net.URLConnection;
 import java.nio.file.Files;
@@ -506,14 +507,15 @@ public class WorkspaceItemRestRepository extends DSpaceRestRepository<WorkspaceI
         String mimeType = URLConnection.guessContentTypeFromName(name);
 
         // If the checked file is swapped for a symbolic link before this open, the open fails
-        BigMultipartFile multipartFile = new BigMultipartFile(name, name, mimeType,
-                Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS));
+        try (InputStream stream = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
+            BigMultipartFile multipartFile = new BigMultipartFile(name, name, mimeType, stream);
 
-        List<ErrorRest> errors = submissionService.uploadFileToInprogressSubmission(context, request,
-                findOne(context, id), witem, multipartFile);
-        if (!errors.isEmpty()) {
-            // The field and the file stay, so the admin can fix the cause and save again
-            throw new IOException("The file was not stored: " + errors.get(0).getMessage());
+            List<ErrorRest> errors = submissionService.uploadFileToInprogressSubmission(context, request,
+                    findOne(context, id), witem, multipartFile);
+            if (!errors.isEmpty()) {
+                // The field and the file stay, so the admin can fix the cause and save again
+                throw new IOException("The file was not stored: " + errors.get(0).getMessage());
+            }
         }
 
         wis.update(context, witem);

@@ -9,12 +9,18 @@ package org.dspace.xoai.tests.stylesheets;
 
 import static org.dspace.xoai.tests.support.XmlMatcherBuilder.xml;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.lessThan;
 import static org.hamcrest.core.Is.is;
 import static org.hamcrest.core.IsEqual.equalTo;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -198,6 +204,43 @@ public class CcmmXslTest extends AbstractXSLTest {
         assertThat(result, is(ccmm().withXPath(
             "count(//ccmm:dataset/ccmm:qualified_relation[ccmm:role/ccmm:label='Publisher'])",
             equalTo("1"))));
+    }
+
+    @Test
+    public void ccmmPlaceholderAuthorLeavesTheContributorAsCreator() throws Exception {
+        String result = ccmmOf(add(fixture(BARE), "dc",
+            field("contributor.author", "none", "(:unav)"), field("contributor.other", "none", "Novák, Jan")));
+        String creator = "//ccmm:dataset/ccmm:qualified_relation[ccmm:role/ccmm:label='Creator']";
+        String person = creator + "/ccmm:relation/ccmm:person";
+        assertThat(result, is(ccmm().withXPath("count(" + creator + ")", equalTo("1"))));
+        assertThat(result, is(ccmm().withXPath(person + "/ccmm:name", equalTo("Novák, Jan"))));
+        assertThat(result, is(ccmm().withXPath(person + "/ccmm:given_name", equalTo("Jan"))));
+        assertThat(result, is(ccmm().withXPath(person + "/ccmm:family_name", equalTo("Novák"))));
+        assertThat(result, is(ccmm().withXPath(
+            "count(//ccmm:dataset/ccmm:qualified_relation[ccmm:role/ccmm:label='Other'])", equalTo("0"))));
+    }
+
+    @Test
+    public void ccmmPlaceholderPublisherStillGetsThePublisherFallback() throws Exception {
+        String result = ccmmOf(add(fixture(BARE), "dc",
+            field("contributor.author", "none", "Novák, Jan"), field("publisher", "none", "(:unav)")));
+        String publisher = "//ccmm:dataset/ccmm:qualified_relation[ccmm:role/ccmm:label='Publisher']";
+        assertThat(result, is(ccmm().withXPath("count(" + publisher + ")", equalTo("1"))));
+        assertThat(result, is(ccmm().withXPath(
+            publisher + "/ccmm:relation/ccmm:organization/ccmm:name", equalTo("Example Repository"))));
+    }
+
+    @Test
+    public void ccmmCreatorFallbackCountsAgentTokensNotFieldValues() throws Exception {
+        String creator = "//ccmm:dataset/ccmm:qualified_relation[ccmm:role/ccmm:label='Creator']";
+        String name = creator + "/ccmm:relation/ccmm:person/ccmm:name";
+        String result = ccmmOf(add(fixture(BARE), "dc", field("contributor.author", "none", "et al.; (:unav)")));
+        assertThat(result, is(ccmm().withXPath("count(" + creator + ")", equalTo("1"))));
+        assertThat(result, is(ccmm().withXPath(name, equalTo(":unkn"))));
+
+        result = ccmmOf(add(fixture(BARE), "dc", field("contributor.author", "none", "(:unav); Novák, Jan")));
+        assertThat(result, is(ccmm().withXPath("count(" + creator + ")", equalTo("1"))));
+        assertThat(result, is(ccmm().withXPath(name, equalTo("Novák, Jan"))));
     }
 
     @Test
@@ -949,6 +992,16 @@ public class CcmmXslTest extends AbstractXSLTest {
     }
 
     @Test
+    public void ccmmCompactTimestampProducesNoEmptyTimeInstant() throws Exception {
+        String result = ccmmOf(add(fixture(BARE), "date",
+            field("available", "none", "20240131T120000Z"), field("accessioned", "none", "20240131T120000Z")));
+        assertThat(result, is(ccmm().withXPath("count(//ccmm:time_instant[not(*)])", equalTo("0"))));
+        assertThat(result, is(ccmm().withXPath(
+            "count(//ccmm:time_reference[ccmm:date_type/ccmm:label='Date Available'"
+                + " or ccmm:date_type/ccmm:label='Date Accepted'])", equalTo("0"))));
+    }
+
+    @Test
     public void ccmmYearOnlyAndYearMonthDatesArePadded() throws Exception {
         String result = apply("ccmm.xsl").to(resource(DATES));
         assertThat(result, is(ccmm().withXPath(
@@ -1344,6 +1397,16 @@ public class CcmmXslTest extends AbstractXSLTest {
     }
 
     @Test
+    public void ccmmHyphenatedLanguageWrappersKeepTheirLanguage() throws Exception {
+        String result = ccmmOf(add(fixture(BARE), "dc",
+            field("subject", "en-GB", "corpus"), field("subject", "de-DE", "corpus")));
+        String title = "//ccmm:dataset/ccmm:subject/ccmm:title[.='corpus']";
+        assertThat(result, is(ccmm().withXPath("count(" + title + ")", equalTo("2"))));
+        assertThat(result, is(ccmm().withXPath("count(" + title + "[@xml:lang='en'])", equalTo("1"))));
+        assertThat(result, is(ccmm().withXPath("count(" + title + "[@xml:lang='de'])", equalTo("1"))));
+    }
+
+    @Test
     public void ccmmUrlFollowedByProseIsATitleNotAnIdentifier() throws Exception {
         String result = apply("ccmm.xsl").to(resource(TOOL));
         assertThat(result, is(ccmm().withXPath(
@@ -1403,6 +1466,38 @@ public class CcmmXslTest extends AbstractXSLTest {
     }
 
     @Test
+    public void ccmmCitationOnlyRecordWithoutHandleStillHasAnIdentifier() throws Exception {
+        String result = ccmmOf(add(fixture(BARE), "dc", field("identifier.citation", "none", SOURCE_URI)));
+        assertThat(result, is(ccmm().withXPath("count(//ccmm:dataset/ccmm:identifier)", equalTo("1"))));
+        assertThat(result, is(ccmm().withXPath(
+            "//ccmm:dataset/ccmm:identifier/ccmm:value", equalTo("oai:repo.example.org:no-handle-1"))));
+    }
+
+    @Test
+    public void ccmmBlankDoiDoesNotSuppressTheHandleFallback() throws Exception {
+        String result = ccmmOf(add(fixture(MINIMAL), "dc", field("identifier.doi", "none", "   ")));
+        assertThat(result, is(ccmm().withXPath("count(//ccmm:dataset/ccmm:identifier)", equalTo("1"))));
+        assertThat(result, is(ccmm().withXPath(
+            "//ccmm:dataset/ccmm:identifier/ccmm:scheme/ccmm:label", equalTo("Handle"))));
+        assertThat(result, is(ccmm().withXPath(
+            "//ccmm:dataset/ccmm:identifier/ccmm:value", equalTo("99999/test-1"))));
+    }
+
+    @Test
+    public void ccmmBlankIdentifiersFallBackToTheOaiIdentifier() throws Exception {
+        String bare = fixture(BARE);
+        for (String input : new String[] {
+            add(bare, "dc", field("identifier", "none", "   ")),
+            add(bare, "others", "<field name=\"handle\">   </field>")
+        }) {
+            String result = ccmmOf(input);
+            assertThat(result, is(ccmm().withXPath("count(//ccmm:dataset/ccmm:identifier)", equalTo("1"))));
+            assertThat(result, is(ccmm().withXPath(
+                "//ccmm:dataset/ccmm:identifier/ccmm:value", equalTo("oai:repo.example.org:no-handle-1"))));
+        }
+    }
+
+    @Test
     public void ccmmAwardTitleAndFunderComeFromLocalSponsor() throws Exception {
         // the grant number in the info: URI is looked up in local.sponsor, which holds the
         // project name and the funder's own name
@@ -1429,6 +1524,28 @@ public class CcmmXslTest extends AbstractXSLTest {
         assertThat(result, is(ccmm().withXPath(
             "//ccmm:funding_reference[ccmm:local_identifier='GA00-00002S']/ccmm:award_title",
             equalTo("A separately funded project"))));
+    }
+
+    @Test
+    public void ccmmAwardNumberThatIsAPrefixOfAnotherIsADifferentGrant() throws Exception {
+        String record = add(fixture(BARE), "dc", field("relation", "none", "info:eu-repo/grantAgreement/EC/FP7/12345"));
+        String grant = "//ccmm:funding_reference[ccmm:local_identifier='12345']";
+        for (String sponsor : new String[] {
+            "Other;123456;Local Foundation;Local project;",
+            "Other;XYZ-12345;Local Foundation;Local project;",
+            "Other;12345;Local Foundation;Local project;info:eu-repo/grantAgreement/GACR/XYZ/12345"
+        }) {
+            String local = field("local.sponsor", "none", sponsor);
+            String result = ccmmOf(once(record, "</metadata>", local + "</metadata>"));
+            assertThat(sponsor, result, is(ccmm().withXPath("count(//ccmm:funding_reference)", equalTo("2"))));
+            assertThat(sponsor, result, is(ccmm().withXPath(
+                "count(" + grant + "[ccmm:funder/ccmm:organization/ccmm:name='European Commission']"
+                    + "[not(ccmm:award_title)])", equalTo("1"))));
+            assertThat(sponsor, result, is(ccmm().withXPath(
+                "count(//ccmm:funding_reference[ccmm:local_identifier='" + sponsor.split(";")[1] + "']"
+                    + "[ccmm:funder/ccmm:organization/ccmm:name='Local Foundation']"
+                    + "[ccmm:award_title='Local project'])", equalTo("1"))));
+        }
     }
 
     @Test
@@ -1462,6 +1579,75 @@ public class CcmmXslTest extends AbstractXSLTest {
         assertThat(result, is(ccmm().withXPath(
             "count(//ccmm:download_url/ccmm:iri[contains(., '%20') and contains(., '%C3%A1')])",
             equalTo("1"))));
+    }
+
+    private static String bitstream(String name, int id) {
+        return "<element name=\"bitstream\"><field name=\"name\">" + name + "</field>"
+            + "<field name=\"format\">text/plain</field><field name=\"size\">2048</field>"
+            + "<field name=\"id\">" + new UUID(0, id) + "</field>"
+            + "<field name=\"url\">https://example.org/files/" + id + "</field></element>";
+    }
+
+    private String withOriginalFiles(String files) throws Exception {
+        return once(fixture(MINIMAL), "</metadata>",
+            "<element name=\"bundles\"><element name=\"bundle\"><field name=\"name\">ORIGINAL</field>"
+                + "<element name=\"bitstreams\">" + files + "</element></element></element></metadata>");
+    }
+
+    @Test
+    public void ccmmRepeatedSpacesInAFileNameSurviveInTheEndpointUrl() throws Exception {
+        String result = ccmmWithDownloadsOf(withOriginalFiles(bitstream("a  b.txt", 1) + bitstream("a b.txt", 2)));
+        String file = "//ccmm:distribution_downloadable_file";
+        String base = TEST_SERVER_URL + "/api/core/bitstreams/handle/99999/test-1/";
+        assertThat(result, is(ccmm().withXPath(
+            file + "[ccmm:title='a  b.txt']/ccmm:download_url/ccmm:iri", equalTo(base + "a%20%20b.txt"))));
+        assertThat(result, is(ccmm().withXPath(
+            file + "[ccmm:title='a b.txt']/ccmm:download_url/ccmm:iri", equalTo(base + "a%20b.txt"))));
+    }
+
+    private static final int FILE_COUNT = 1000;
+    private static final int GROWTH = 8;
+    private static final int MAX_TIME_RATIO = 16;
+    private static final int TIMED_RUNS = 3;
+
+    @Test
+    public void ccmmManyUniquelyNamedFilesTransformInLinearTime() throws Exception {
+        TransformBuilder transform = apply("ccmm.xsl");
+        byte[] small = fileRecord(FILE_COUNT);
+        byte[] large = fileRecord(FILE_COUNT * GROWTH);
+        // Warm up both sizes before collecting timings.
+        timeFileTransform(transform, small, FILE_COUNT);
+        timeFileTransform(transform, large, FILE_COUNT * GROWTH);
+
+        List<Duration> smallTimes = new ArrayList<>();
+        List<Duration> largeTimes = new ArrayList<>();
+        for (int i = 0; i < TIMED_RUNS; i++) {
+            smallTimes.add(timeFileTransform(transform, small, FILE_COUNT));
+            largeTimes.add(timeFileTransform(transform, large, FILE_COUNT * GROWTH));
+        }
+        Duration minSmall = Collections.min(smallTimes);
+        Duration minLarge = Collections.min(largeTimes);
+        System.out.println("CCMM small=" + smallTimes + " min=" + minSmall
+            + ", large=" + largeTimes + " min=" + minLarge);
+        assertThat(minLarge, is(lessThan(minSmall.multipliedBy(MAX_TIME_RATIO))));
+    }
+
+    private byte[] fileRecord(int fileCount) throws Exception {
+        StringBuilder files = new StringBuilder();
+        for (int i = 1; i <= fileCount; i++) {
+            files.append(bitstream("file-" + i + ".txt", i));
+        }
+        return withOriginalFiles(files.toString()).getBytes(StandardCharsets.UTF_8);
+    }
+
+    private Duration timeFileTransform(TransformBuilder transform, byte[] record, int fileCount) throws Exception {
+        InputStream input = new ByteArrayInputStream(record);
+        long start = System.nanoTime();
+        String result = transform.to(input);
+        Duration elapsed = Duration.ofNanos(System.nanoTime() - start);
+        assertThat(result, is(ccmm().withXPath(
+            "count(//ccmm:distribution_downloadable_file)", equalTo(Integer.toString(fileCount)))));
+        return elapsed;
     }
 
     @Test
@@ -1881,6 +2067,47 @@ public class CcmmXslTest extends AbstractXSLTest {
     }
 
     @Test
+    public void ccmmCitationBeforeReferencesKeepsTheIri() throws Exception {
+        String result = ccmmOf(add(fixture(BARE), "dc",
+            field("identifier.citation", "none", SOURCE_URI), field("relation.references", "none", SOURCE_URI)));
+        assertPublicationKeepsTheIri(result);
+    }
+
+    @Test
+    public void ccmmMigratedPublicationBeforeReferencesKeepsTheIri() throws Exception {
+        String record = add(fixture(BARE), "dc", field("relation.references", "none", SOURCE_URI));
+        String publication = field("local.additional.metadata", "none", "Publications (field_publications):"
+            + SOURCE_URI);
+        String dc = "<element name=\"dc\">";
+        String result = ccmmOf(once(record, dc, publication + dc));
+        assertPublicationKeepsTheIri(result);
+    }
+
+    @Test
+    public void ccmmMigratedDuplicateOfAStatedRelationKeepsItsIdentifier() throws Exception {
+        String record = add(fixture(BARE), "dc", field("relation.isreferencedby", "none", SOURCE_URI));
+        String publication = field("local.additional.metadata", "none", "Publications (field_publications):"
+            + SOURCE_URI);
+        String dc = "<element name=\"dc\">";
+        String result = ccmmOf(once(record, dc, publication + dc));
+        String resource = "//ccmm:related_resource[ccmm:resource_url='" + SOURCE_URI + "']";
+        assertThat(result, is(ccmm().withXPath("count(" + resource + ")", equalTo("1"))));
+        assertThat(result, is(ccmm().withXPath(resource + "/ccmm:iri", equalTo(SOURCE_URI))));
+        assertThat(result, is(ccmm().withXPath(relationTypeOf(SOURCE_URI), equalTo(RELATION + "IsReferencedBy"))));
+        assertThat(result, is(ccmm().withXPath("count(" + resource + "/ccmm:identifier)", equalTo("1"))));
+    }
+
+    private void assertPublicationKeepsTheIri(String result) {
+        String resource = "//ccmm:related_resource[ccmm:resource_url='" + SOURCE_URI + "']";
+        assertThat(result, is(ccmm().withXPath("count(" + resource + ")", equalTo("2"))));
+        assertThat(result, is(ccmm().withXPath("count(" + resource + "/ccmm:iri)", equalTo("1"))));
+        assertThat(result, is(ccmm().withXPath(relationTypeOf(SOURCE_URI), equalTo(RELATION + "IsReferencedBy"))));
+        assertThat(result, is(ccmm().withXPath(
+            "count(" + resource + "[ccmm:resource_relation_type/ccmm:iri='" + RELATION + "References'])",
+            equalTo("1"))));
+    }
+
+    @Test
     public void ccmmDemoUriThatIsAFeaturedServiceIsOnlyADistribution() throws Exception {
         // CCMM: distributions of the dataset SHALL NOT be modeled as related resource
         String demo = "https://example.org/demo";
@@ -2171,6 +2398,28 @@ public class CcmmXslTest extends AbstractXSLTest {
             "count(" + CONTACT_PERSON + "/ccmm:contact_point/ccmm:email)", equalTo("2"))));
     }
 
+    @Test
+    public void ccmmAddressInTheFamilyNameSlotIsTheContactsEmail() throws Exception {
+        String result = ccmmOf(once(fixture(MAIN), KOVAR, "<field name=\"value\">Tomas;tomas@example.org</field>"));
+        assertThat(result, is(ccmm().withXPath(CONTACT_PERSON + "/ccmm:name", equalTo("Tomas"))));
+        assertThat(result, is(ccmm().withXPath(CONTACT_PERSON + "/ccmm:given_name", equalTo("Tomas"))));
+        assertThat(result, is(ccmm().withXPath("count(" + CONTACT_PERSON + "/ccmm:family_name)", equalTo("0"))));
+        assertThat(result, is(ccmm().withXPath(CONTACT_PERSON + "/ccmm:contact_point/ccmm:email",
+            equalTo("tomas@example.org"))));
+    }
+
+    @Test
+    public void ccmmShiftedAddressesOfOnePersonAreOneContact() throws Exception {
+        String result = ccmmOf(once(fixture(MAIN), KOVAR,
+            "<field name=\"value\">Tomas;a@example.org</field><field name=\"value\">Tomas;b@example.org</field>"));
+        String email = CONTACT_PERSON + "/ccmm:contact_point/ccmm:email";
+        assertThat(result, is(ccmm().withXPath("count(" + CONTACT_PERSON + ")", equalTo("1"))));
+        assertThat(result, is(ccmm().withXPath(CONTACT_PERSON + "/ccmm:name", equalTo("Tomas"))));
+        assertThat(result, is(ccmm().withXPath("count(" + email + ")", equalTo("2"))));
+        assertThat(result, is(ccmm().withXPath("count(" + email + "[.='a@example.org'])", equalTo("1"))));
+        assertThat(result, is(ccmm().withXPath("count(" + email + "[.='b@example.org'])", equalTo("1"))));
+    }
+
     private static String metashareContact(String given, String family, String mail) {
         return field("ResourceInfo#ContactInfo#PersonInfo.givenName", "none", given)
             + field("ResourceInfo#ContactInfo#PersonInfo.surname", "none", family)
@@ -2210,6 +2459,15 @@ public class CcmmXslTest extends AbstractXSLTest {
             metashareContact("Tomas", "Kovar", "kovar@example.org")));
         assertThat(result, is(ccmm().withXPath(CONTACT_PERSON + "/ccmm:contact_point/ccmm:email",
             equalTo("kovar@example.org"))));
+    }
+
+    @Test
+    public void ccmmShiftedInvalidAddressFallsBackToTheMetashareAddress() throws Exception {
+        String result = ccmmOf(add(once(fixture(MAIN), KOVAR,
+            "<field name=\"value\">Tomas;not-an-address@</field>"), "metashare",
+            metashareContact("Tomas", "", "tomas@example.org")));
+        assertThat(result, is(ccmm().withXPath(CONTACT_PERSON + "/ccmm:contact_point/ccmm:email",
+            equalTo("tomas@example.org"))));
     }
 
     @Test
@@ -2254,6 +2512,25 @@ public class CcmmXslTest extends AbstractXSLTest {
             "<element name=\"identifier\"><element name=\"en_US\"><field name=\"value\">CAT2099T01</field></element>"));
         assertThat(result, is(ccmm().withXPath(
             "count(//ccmm:dataset/ccmm:identifier[ccmm:value='CAT2099T01'])", equalTo("1"))));
+    }
+
+    @Test
+    public void ccmmCatalogueNumberStartingWithTenDotIsNotADoi() throws Exception {
+        String result = ccmmOf(add(fixture(BARE), "dc",
+            field("identifier", "none", "10.2024.17", "10.1234/abc extra", "10.2024.doi.org/ABC",
+                "10.1234/abc https://doi.org/10.5678/xyz", "10.1234/abc")));
+        String identifier = "//ccmm:dataset/ccmm:identifier";
+        for (String value : new String[] {
+            "10.2024.17", "10.1234/abc extra", "10.2024.doi.org/ABC", "10.1234/abc https://doi.org/10.5678/xyz"
+        }) {
+            String local = identifier + "[ccmm:value='" + value + "']";
+            assertThat(value, result, is(ccmm().withXPath(
+                local + "/ccmm:scheme/ccmm:label", equalTo("Local identifier"))));
+            assertThat(value, result, is(ccmm().withXPath("count(" + local + "/ccmm:iri)", equalTo("0"))));
+        }
+        String doi = identifier + "[ccmm:value='10.1234/abc']";
+        assertThat(result, is(ccmm().withXPath(doi + "/ccmm:scheme/ccmm:label", equalTo("DOI"))));
+        assertThat(result, is(ccmm().withXPath(doi + "/ccmm:iri", equalTo("https://doi.org/10.1234/abc"))));
     }
 
     @Test

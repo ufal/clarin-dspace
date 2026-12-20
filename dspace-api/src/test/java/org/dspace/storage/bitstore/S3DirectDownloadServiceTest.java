@@ -177,6 +177,24 @@ public class S3DirectDownloadServiceTest extends AbstractDSpaceTest {
         assertEquals(supplied, queryOf(url).get("response-content-disposition"));
     }
 
+    /** The signed URL serves the bitstream format's MIME type. */
+    @Test
+    public void callerSuppliedContentTypeIsUsed() {
+        URI url = URI.create(s3DirectDownloadService.generatePresignedUrl(BUCKET, KEY, EXPIRATION_SECONDS,
+                "myfile.txt", "inline", "text/plain"));
+
+        assertEquals("text/plain", queryOf(url).get("response-content-type"));
+    }
+
+    /** A blank MIME type leaves the stored content type in effect. */
+    @Test
+    public void blankContentTypeIsOmitted() {
+        URI url = URI.create(s3DirectDownloadService.generatePresignedUrl(BUCKET, KEY, EXPIRATION_SECONDS,
+                "myfile.txt", "inline", " "));
+
+        assertFalse(queryOf(url).containsKey("response-content-type"));
+    }
+
     // S3 sends the caller's header itself, so control characters must not reach it
     @Test
     public void controlCharsInSuppliedDispositionAreReplaced() {

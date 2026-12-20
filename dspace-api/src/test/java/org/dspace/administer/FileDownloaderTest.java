@@ -225,7 +225,7 @@ public class FileDownloaderTest {
      */
     @Test
     public void testRequestAfterBodylessRedirectUsesAFreshConnection() throws Exception {
-        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/redirect", exchange -> {
             exchange.getResponseHeaders().add("Location", "/test");
             exchange.sendResponseHeaders(302, -1);

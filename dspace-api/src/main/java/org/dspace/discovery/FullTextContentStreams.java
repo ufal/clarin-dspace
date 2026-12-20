@@ -18,8 +18,11 @@ import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 
 import com.google.common.base.Function;
 import com.google.common.collect.Iterables;
@@ -61,6 +64,12 @@ public class FullTextContentStreams extends ContentStreamBase {
     public static final String FULLTEXT_BUNDLE = "TEXT";
 
     /**
+     * Start of the dc.source the media filter (MediaFilterServiceImpl.processBitstream) sets on every
+     * bitstream it writes.
+     */
+    public static final String FORMAT_FILTER_SOURCE_PREFIX = "Written by FormatFilter ";
+
+    /**
      * Metadata field (dc.relation.isformatof) in which the media filter records, on the text it extracts, the
      * checksum of the source file, see {@link #getSourceChecksum(Bitstream)}.
      */
@@ -80,6 +89,10 @@ public class FullTextContentStreams extends ContentStreamBase {
     protected Group anonymousGroup;
     private boolean anonymousGroupResolved;
     private Boolean textBundleRestricted;
+    private List<Bitstream> originals;
+    private Map<String, List<Bitstream>> originalsByName;
+    private Map<Bitstream, Boolean> sourceAccess;
+    private Boolean allOriginalsDownloadable;
 
     public FullTextContentStreams(Context context, Item parentItem) throws SQLException {
         this.context = context;
@@ -88,6 +101,10 @@ public class FullTextContentStreams extends ContentStreamBase {
 
     protected void init(Item parentItem) {
         fullTextStreams = new ArrayList<>();
+        originals = null;
+        originalsByName = null;
+        sourceAccess = new IdentityHashMap<>();
+        allOriginalsDownloadable = null;
 
         if (parentItem != null) {
             sourceInfo = parentItem.getHandle();
@@ -143,7 +160,7 @@ public class FullTextContentStreams extends ContentStreamBase {
      * recorded the checksum of its source is only indexed when one of the source files has that checksum.</p>
      *
      * <p>When TEXT is on the {@code core.authorization.restricted-bundle} list, its bitstreams carry no
-     * policies at all (admin only), so only the source files decide, and such a text must record its source
+     * policies at all (admin only), so only the source files decide. Such text needs filter provenance and a source
      * checksum. A TEXT bitstream that still has READ policies (created before the bundle was restricted) is
      * checked as before.</p>
      */
@@ -153,8 +170,11 @@ public class FullTextContentStreams extends ContentStreamBase {
             if (sources.isEmpty()) {
                 return false;
             }
-            String recordedChecksum = getBitstreamService().getMetadataFirstValue(textBitstream,
-                SOURCE_CHECKSUM_SCHEMA, SOURCE_CHECKSUM_ELEMENT, SOURCE_CHECKSUM_QUALIFIER, Item.ANY);
+            String recordedChecksum = null;
+            if (StringUtils.startsWith(textBitstream.getSource(), FORMAT_FILTER_SOURCE_PREFIX)) {
+                recordedChecksum = getBitstreamService().getMetadataFirstValue(textBitstream,
+                    SOURCE_CHECKSUM_SCHEMA, SOURCE_CHECKSUM_ELEMENT, SOURCE_CHECKSUM_QUALIFIER, Item.ANY);
+            }
             if (recordedChecksum != null && !isChecksumOfOneOf(recordedChecksum, sources)) {
                 return false;
             }
@@ -168,17 +188,33 @@ public class FullTextContentStreams extends ContentStreamBase {
             if (!licenseAllowsAnonymous(textBitstream)) {
                 return false;
             }
-            for (Bitstream source : sources) {
-                if (!anonymousCanDownload(source)) {
-                    return false;
-                }
+            // With no same-named original, the fallback returns the cached originals list itself.
+            if (sources != originals) {
+                return allSourcesDownloadable(sources);
             }
-            return true;
+            if (allOriginalsDownloadable == null) {
+                allOriginalsDownloadable = allSourcesDownloadable(originals);
+            }
+            return allOriginalsDownloadable;
         } catch (SQLException | RuntimeException e) {
             log.error("Unable to check read access for full-text bitstream of item "
                     + sourceInfo + ": " + e.getMessage(), e);
             return false;
         }
+    }
+
+    private boolean allSourcesDownloadable(List<Bitstream> sources) throws SQLException {
+        for (Bitstream source : sources) {
+            Boolean allowed = sourceAccess.get(source);
+            if (allowed == null) {
+                allowed = anonymousCanDownload(source);
+                sourceAccess.put(source, allowed);
+            }
+            if (!allowed) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -270,22 +306,42 @@ public class FullTextContentStreams extends ContentStreamBase {
         String sourceName = textName != null && textName.endsWith(".txt")
             ? textName.substring(0, textName.length() - ".txt".length()) : null;
 
-        List<Bitstream> originals = new ArrayList<>();
-        List<Bitstream> sources = new ArrayList<>();
+        if (originals == null) {
+            originals = collectOriginals(parentItem);
+        }
+        if (sourceName == null) {
+            return originals;
+        }
+        if (originalsByName == null) {
+            originalsByName = indexOriginalsByName();
+        }
+        return originalsByName.getOrDefault(sourceName, originals);
+    }
+
+    private List<Bitstream> collectOriginals(Item parentItem) {
+        List<Bitstream> files = new ArrayList<>();
         for (Bundle bundle : emptyIfNull(parentItem.getBundles())) {
             if (StringUtils.equals(Constants.CONTENT_BUNDLE_NAME, bundle.getName())) {
                 for (Bitstream bitstream : emptyIfNull(bundle.getBitstreams())) {
                     if (bitstream == null) {
                         continue;
                     }
-                    originals.add(bitstream);
-                    if (sourceName != null && sourceName.equals(bitstream.getName())) {
-                        sources.add(bitstream);
-                    }
+                    files.add(bitstream);
                 }
             }
         }
-        return sources.isEmpty() ? originals : sources;
+        return files;
+    }
+
+    private Map<String, List<Bitstream>> indexOriginalsByName() {
+        Map<String, List<Bitstream>> byName = new HashMap<>();
+        for (Bitstream bitstream : originals) {
+            String name = bitstream.getName();
+            if (name != null) {
+                byName.computeIfAbsent(name, key -> new ArrayList<>()).add(bitstream);
+            }
+        }
+        return byName;
     }
 
     @Override

@@ -18,6 +18,14 @@ BINDIR=`dirname $0`
 DSPACEDIR=`$BINDIR/dspace dsprop --property dspace.dir`
 HANDLEDIR=`$BINDIR/dspace dsprop --property handle.dir`
 
+# Warn if an old Handle HTTP config still uses the debug port.
+[ -r "$HANDLEDIR/config.dct" ] && awk -v RS='}' '
+  /"hdl_http_config"[[:space:]]*=[[:space:]]*[{].*"bind_port"[[:space:]]*=[[:space:]]*"8000"/ {
+    print "WARNING: " FILENAME ": HTTP port 8000 is also the Java debug port of the test image (Dockerfile.test). make-handle-config now writes 8010. Coordinate any port change with the site info registered for the prefix."
+    exit
+  }
+' "$HANDLEDIR/config.dct" >&2
+
 # Assume log directory is a subdirectory of DSPACEDIR.
 # If you want your handle server logs stored elsewhere, change this value
 LOGDIR=$DSPACEDIR/log

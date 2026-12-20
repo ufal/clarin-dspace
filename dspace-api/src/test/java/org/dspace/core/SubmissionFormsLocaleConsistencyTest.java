@@ -119,7 +119,7 @@ public class SubmissionFormsLocaleConsistencyTest {
      */
     @Parameterized.Parameters(name = "locale={0}")
     public static Collection<Object[]> discoverLocaleFiles() {
-        File dir = new File(CONFIG_DIR);
+        File dir = new File(CONFIG_DIR).toPath().toAbsolutePath().normalize().toFile();
         File[] files = dir.listFiles();
         List<Object[]> params = new ArrayList<>();
 
@@ -133,11 +133,15 @@ public class SubmissionFormsLocaleConsistencyTest {
                     params.add(new Object[]{m.group(1), f});
                 }
             }
+        } else {
+            throw new IllegalStateException("could not list " + dir);
         }
 
         // Sort by locale name so test output/order is stable and predictable
         if (!params.isEmpty()) {
             params.sort(Comparator.comparing(p -> (String) p[0]));
+        } else {
+            throw new IllegalStateException("no submission-forms_<locale>.xml in " + dir);
         }
         return params;
     }
@@ -429,7 +433,10 @@ public class SubmissionFormsLocaleConsistencyTest {
                 throw new IllegalStateException(
                         "The 'name' attribute missing in element " + e.getTagName());
             }
-            m.put(e.getAttribute("name"), e);
+            String key = e.getAttribute("name");
+            if (m.put(key, e) != null) {
+                throw new IllegalStateException("Duplicate " + e.getTagName() + " key " + key);
+            }
         }
         return m;
     }
@@ -441,7 +448,10 @@ public class SubmissionFormsLocaleConsistencyTest {
                 throw new IllegalStateException(
                         "The 'value-pairs-name' attribute missing in value-pairs element");
             }
-            m.put(e.getAttribute("value-pairs-name"), e);
+            String key = e.getAttribute("value-pairs-name");
+            if (m.put(key, e) != null) {
+                throw new IllegalStateException("Duplicate " + e.getTagName() + " key " + key);
+            }
         }
         return m;
     }

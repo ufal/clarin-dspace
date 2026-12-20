@@ -8,11 +8,13 @@
 package org.dspace.app.rest;
 
 import static org.hamcrest.Matchers.anyOf;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -390,6 +392,30 @@ public class ExternalHandleRestRepositoryIT extends AbstractControllerIntegratio
     }
 
     @Test
+    public void shortMagicUrlIsListedAndNotUpdatable() throws Exception {
+        String targetUrl = "https://example.org/short";
+        String magicUrl = ExternalHandleConstants.MAGIC_BEAN + "title" + ExternalHandleConstants.MAGIC_BEAN + targetUrl;
+        context.turnOffAuthorisationSystem();
+        org.dspace.handle.Handle handle;
+        try {
+            handle = ClarinHandleBuilder.createHandle(context, prefix + "short", magicUrl).build();
+            context.commit();
+        } finally {
+            context.restoreAuthSystemState();
+        }
+
+        allowAnyUrl();
+        updateHandleIsNotFound(handle.getHandle(), "token0");
+
+        String entry = "$[?(@.handle == '" + HandlePlugin.getCanonicalHandlePrefix() + handle.getHandle() + "')]";
+        getClient().perform(get("/api/services/handles/magic"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath(entry + ".url", hasItem(targetUrl)))
+                .andExpect(jsonPath(entry + ".title", hasItem("title")))
+                .andExpect(jsonPath(entry + ".repository", contains(nullValue())));
+    }
+
+    @Test
     public void updateOfHandleWithMagicMarkerInsideUrlIsNotFound() throws Exception {
         // HandlePlugin resolves this as a plain url, so it is not an external handle with a token
         String url = TEST_URL + handlesWithMagicURLs.get(0).getUrl();
@@ -507,6 +533,18 @@ public class ExternalHandleRestRepositoryIT extends AbstractControllerIntegratio
                         )))
                         .contentType(contentType))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    public void createRejectsMagicDelimiterOverlappingTheNextSeparator() throws Exception {
+        postHandle(ALLOWED_URL, "title@magicLindat", TEST_EMAIL)
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    public void createAcceptsMagicWordAtAFieldBoundary() throws Exception {
+        createHandle(null, Map.of("url", ALLOWED_URL, "title", "title", "reportemail", TEST_EMAIL,
+                "datasetName", "magicLindat", "datasetVersion", "magicLindat@foo"));
     }
 
     @Test

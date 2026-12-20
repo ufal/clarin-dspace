@@ -11,7 +11,9 @@ import static org.junit.Assert.assertEquals;
 
 import java.io.InputStream;
 import java.time.LocalDate;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import com.lyncode.xoai.dataprovider.xml.xoai.Element;
@@ -38,9 +40,12 @@ import org.dspace.content.factory.ClarinServiceFactory;
 import org.dspace.content.service.clarin.ClarinLicenseResourceMappingService;
 import org.dspace.content.service.clarin.ClarinLicenseService;
 import org.dspace.core.Constants;
+import org.dspace.core.HibernateTestUtil;
 import org.dspace.eperson.Group;
 import org.dspace.eperson.factory.EPersonServiceFactory;
 import org.dspace.eperson.service.GroupService;
+import org.hibernate.stat.QueryStatistics;
+import org.hibernate.stat.Statistics;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -181,6 +186,48 @@ public class ItemUtilsAnonymousAccessIT extends AbstractControllerIntegrationTes
             .map(Element.Field::getValue)
             .findFirst().orElse(null);
         assertEquals(ItemUtils.ACCESS_OPEN, value);
+    }
+
+    @Test
+    public void retrieveMetadataLooksUpPoliciesAndLicensesOncePerFile() throws Exception {
+        Item item = item();
+        long fileCount = 3;
+        for (int i = 0; i < fileCount; i++) {
+            file(item);
+        }
+
+        Statistics statistics = HibernateTestUtil.getHibernateSessionFactory(context).getStatistics();
+        boolean wasEnabled = statistics.isStatisticsEnabled();
+        try {
+            statistics.setStatisticsEnabled(true);
+            statistics.clear();
+            Metadata metadata = ItemUtils.retrieveMetadata(context, item);
+
+            Element others = ItemUtils.getElement(metadata.getElement(), "others");
+            String value = others.getField().stream()
+                .filter(f -> "anonymousAccess".equals(f.getName()))
+                .map(Element.Field::getValue)
+                .findFirst().orElse(null);
+            assertEquals(ItemUtils.ACCESS_OPEN, value);
+
+            // Hibernate identifies the policy criteria query by its generated SQL and the mapping query by HQL.
+            long policyLookups = Arrays.stream(statistics.getQueries())
+                .filter(query -> query.contains("resourcepolicy") && query.contains("dspace_object=?")
+                    && query.contains("action_id=?"))
+                .map(statistics::getQueryStatistics)
+                .mapToLong(ItemUtilsAnonymousAccessIT::lookupCount)
+                .sum();
+            long licenseLookups = lookupCount(statistics.getQueryStatistics(
+                "SELECT clrm FROM ClarinLicenseResourceMapping clrm WHERE clrm.bitstream.id = :bitstreamUUID"));
+            assertEquals("READ policy and license mapping lookups", List.of(fileCount, fileCount),
+                List.of(policyLookups, licenseLookups));
+        } finally {
+            statistics.setStatisticsEnabled(wasEnabled);
+        }
+    }
+
+    private static long lookupCount(QueryStatistics query) {
+        return query.getExecutionCount() + query.getCacheHitCount();
     }
 
     @Test

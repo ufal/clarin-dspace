@@ -17,7 +17,7 @@ import org.apache.solr.client.solrj.SolrQuery;
 import org.apache.solr.common.SolrDocument;
 import org.apache.solr.common.SolrDocumentList;
 import org.dspace.AbstractIntegrationTestWithDatabase;
-import org.dspace.app.mediafilter.factory.MediaFilterServiceFactory;
+import org.dspace.app.mediafilter.TikaTextExtractionFilter;
 import org.dspace.app.mediafilter.service.MediaFilterService;
 import org.dspace.authorize.factory.AuthorizeServiceFactory;
 import org.dspace.authorize.service.AuthorizeService;
@@ -46,6 +46,7 @@ import org.dspace.discovery.MockSolrSearchCore;
 import org.dspace.eperson.Group;
 import org.dspace.eperson.factory.EPersonServiceFactory;
 import org.dspace.eperson.service.GroupService;
+import org.dspace.services.ConfigurationService;
 import org.dspace.services.factory.DSpaceServicesFactory;
 import org.dspace.versioning.Version;
 import org.junit.Assert;
@@ -64,8 +65,6 @@ public class RestrictedBundleBitstreamIT extends AbstractIntegrationTestWithData
     private final BundleService bundleService = ContentServiceFactory.getInstance().getBundleService();
     private final WorkspaceItemService workspaceItemService =
             ContentServiceFactory.getInstance().getWorkspaceItemService();
-    private final MediaFilterService mediaFilterService =
-            MediaFilterServiceFactory.getInstance().getMediaFilterService();
     private final InstallItemService installItemService = ContentServiceFactory.getInstance().getInstallItemService();
     private final ItemService itemService = ContentServiceFactory.getInstance().getItemService();
     private final AuthorizeService authorizeService = AuthorizeServiceFactory.getInstance().getAuthorizeService();
@@ -141,28 +140,35 @@ public class RestrictedBundleBitstreamIT extends AbstractIntegrationTestWithData
 
     @Test
     public void testRestrictedBundleBitstreamMediaFilter() throws Exception {
+        MediaFilterService mediaFilterService = DSpaceServicesFactory.getInstance().getServiceManager()
+                .getServiceByName(null, MediaFilterService.class);
+        mediaFilterService.setFilterClasses(List.of(new TikaTextExtractionFilter()));
+
         context.turnOffAuthorisationSystem();
-        // New public item, in archive. Then add a TEXT bundle + bitstream and call the
-        // "update policies" method with the media filter service, which normally applies additional policies.
+        Group anonymous = groupService.findByName(context, Group.ANONYMOUS);
         Item item = ItemBuilder.createItem(context, collection)
-                .withTitle("Archived item with SWORD bundle added")
+                .withTitle("Archived item with a public original and restricted text")
                 .inArchive()
                 .build();
+        Bitstream original = BitstreamBuilder.createBitstream(context, item,
+                IOUtils.toInputStream("source", CharEncoding.UTF_8))
+                .withName("derived.pdf").withReaderGroup(anonymous).build();
         Bundle textBundle = BundleBuilder.createBundle(context, item).withName("TEXT").build();
-        InputStream bitstreamContent = IOUtils.toInputStream("Test archived bitstream", CharEncoding.UTF_8);
-        Bitstream bitstream = BitstreamBuilder.createBitstream(context, item, bitstreamContent)
-                .withName("Derived fulltext file").build();
-        bundleService.addBitstream(context, textBundle, bitstream);
-        mediaFilterService.updatePoliciesOfDerivativeBitstreams(context, item, bitstream);
+        Bitstream text = BitstreamBuilder.createBitstream(context, textBundle,
+                IOUtils.toInputStream("extracted text", CharEncoding.UTF_8))
+                .withName("derived.pdf.txt").build();
+        authorizeService.addPolicy(context, text, Constants.READ, anonymous);
+        Assert.assertTrue("Anonymous should have READ on the text before the policy refresh",
+                authorizeService.getPoliciesActionFilter(context, text, Constants.READ).stream()
+                        .anyMatch(policy -> anonymous.equals(policy.getGroup())));
+
+        mediaFilterService.updatePoliciesOfDerivativeBitstreams(context, item, original);
         context.restoreAuthSystemState();
 
-        // Expect NO policies on bundle or bitstream
-        Bundle reloadedSwordBundle = context.reloadEntity(textBundle);
-        Bitstream reloadedSwordBitstream = context.reloadEntity(bitstream);
-        Assert.assertTrue("TEXT bundle should contain no resource policies",
-                authorizeService.getPolicies(context, reloadedSwordBundle).isEmpty());
         Assert.assertTrue("TEXT bitstream should contain no resource policies",
-                authorizeService.getPolicies(context, reloadedSwordBitstream).isEmpty());
+                authorizeService.getPolicies(context, text).isEmpty());
+        Assert.assertTrue("TEXT bundle should contain no resource policies",
+                authorizeService.getPolicies(context, textBundle).isEmpty());
     }
 
     @Test
@@ -367,6 +373,91 @@ public class RestrictedBundleBitstreamIT extends AbstractIntegrationTestWithData
     }
 
     @Test
+    public void testMediaFilterRemovesOnlyStaleTextNextToSameNamedUpload() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Item item = ItemBuilder.createItem(context, collection)
+                .withTitle("Archived item with extracted and uploaded text of the same name")
+                .inArchive()
+                .build();
+        Bitstream source = BitstreamBuilder.createBitstream(context, item,
+                IOUtils.toInputStream("original scan", CharEncoding.UTF_8))
+                .withName("scan.txt").guessFormat().build();
+        context.restoreAuthSystemState();
+        context.commit();
+
+        runDSpaceScript("filter-media", "-i", item.getHandle());
+        Bitstream extracted = getTextBitstreams(item, "scan.txt.txt").get(0);
+        Assert.assertNotNull(getRecordedSourceChecksum(extracted));
+
+        context.turnOffAuthorisationSystem();
+        bitstreamService.delete(context, context.reloadEntity(source));
+        Item reloadedItem = context.reloadEntity(item);
+        BitstreamBuilder.createBitstream(context, reloadedItem,
+                IOUtils.toInputStream("replacement scan", CharEncoding.UTF_8))
+                .withName("scan.txt").guessFormat().build();
+        Bitstream uploaded = BitstreamBuilder.createBitstream(context, reloadedItem,
+                IOUtils.toInputStream("corrected OCR text", CharEncoding.UTF_8), "TEXT")
+                .withName("scan.txt.txt").build();
+        context.restoreAuthSystemState();
+        context.commit();
+
+        runDSpaceScript("filter-media", "-i", item.getHandle());
+
+        List<Bitstream> texts = getTextBitstreams(item, "scan.txt.txt");
+        Assert.assertEquals("Only the uploaded text should be left", 1, texts.size());
+        Assert.assertEquals(uploaded.getID(), texts.get(0).getID());
+        Assert.assertNotEquals(extracted.getID(), texts.get(0).getID());
+    }
+
+    @Test
+    public void testMediaFilterKeepsUploadedTextWithUnrelatedIsFormatOf() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Item item = ItemBuilder.createItem(context, collection)
+                .withTitle("Archived item with uploaded OCR text linked to a scan")
+                .inArchive()
+                .build();
+        BitstreamBuilder.createBitstream(context, item, IOUtils.toInputStream("scan", CharEncoding.UTF_8))
+                .withName("scan.txt").guessFormat().build();
+        Bitstream uploaded = BitstreamBuilder.createBitstream(context, item,
+                IOUtils.toInputStream("uploaded OCR text", CharEncoding.UTF_8), "TEXT")
+                .withName("scan.txt.txt")
+                .withMetadata("dc", "relation", "isformatof", null, "https://example.org/ocr/scan")
+                .build();
+        context.restoreAuthSystemState();
+        context.commit();
+
+        runDSpaceScript("filter-media", "-i", item.getHandle());
+
+        Assert.assertEquals(uploaded.getID(), getTextBitstreams(item, "scan.txt.txt").get(0).getID());
+    }
+
+    @Test
+    public void testMediaFilterKeepsLegacyTextWithoutReadWhenTextIsNotRestricted() throws Exception {
+        ConfigurationService configurationService = DSpaceServicesFactory.getInstance().getConfigurationService();
+        configurationService.setProperty("core.authorization.restricted-bundle", new String[] {"LICENSE", "SWORD"});
+
+        context.turnOffAuthorisationSystem();
+        Item item = ItemBuilder.createItem(context, collection)
+                .withTitle("Archived item with legacy extracted text without READ policies")
+                .inArchive()
+                .build();
+        BitstreamBuilder.createBitstream(context, item, IOUtils.toInputStream("source", CharEncoding.UTF_8))
+                .withName("legacy.txt").guessFormat().build();
+        Bitstream legacy = BitstreamBuilder.createBitstream(context, item,
+                IOUtils.toInputStream("legacy filter output", CharEncoding.UTF_8), "TEXT")
+                .withName("legacy.txt.txt").build();
+        legacy.setSource(context, "Written by FormatFilter org.dspace.app.mediafilter.TikaTextExtractionFilter");
+        bitstreamService.update(context, legacy);
+        authorizeService.removeAllPolicies(context, legacy);
+        context.restoreAuthSystemState();
+        context.commit();
+
+        runDSpaceScript("filter-media", "-i", item.getHandle());
+
+        Assert.assertEquals(legacy.getID(), getTextBitstreams(item, "legacy.txt.txt").get(0).getID());
+    }
+
+    @Test
     public void testMediaFilterKeepsTextItDidNotWriteOrThatHasPolicies() throws Exception {
         context.turnOffAuthorisationSystem();
         Item item = ItemBuilder.createItem(context, collection)
@@ -455,6 +546,7 @@ public class RestrictedBundleBitstreamIT extends AbstractIntegrationTestWithData
 
     // What the media filter records on the text it extracts, so that the text can be tied to its source file
     private void recordSourceChecksum(Bitstream text, Bitstream source) throws Exception {
+        text.setSource(context, "Written by FormatFilter org.dspace.app.mediafilter.TikaTextExtractionFilter");
         bitstreamService.addMetadata(context, text, "dc", "relation", "isformatof", null,
                 source.getChecksumAlgorithm() + ":" + source.getChecksum());
         bitstreamService.update(context, text);

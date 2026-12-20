@@ -32,10 +32,12 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.io.IOUtils;
@@ -262,6 +264,36 @@ public class ClarinUserMetadataRestControllerIT extends AbstractControllerIntegr
                         .contentType(contentType))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.page.totalElements", is(1)));
+    }
+
+    @Test
+    public void sendTokenLicenceKeepsTheSuppliedEmail() throws Exception {
+        prepareEnvironment("SEND_TOKEN,NAME", Confirmation.ALLOW_ANONYMOUS);
+
+        assertTokenEmailed("/api/core/clarinusermetadata/manage?bitstreamUUID=" + bitstream.getID());
+    }
+
+    @Test
+    public void sendTokenLicenceWithoutEmailStoresNothing() throws Exception {
+        prepareEnvironment("SEND_TOKEN,NAME", Confirmation.ALLOW_ANONYMOUS);
+
+        getClient().perform(post("/api/core/clarinusermetadata/manage?bitstreamUUID=" + bitstream.getID())
+                        .content(userMetadataBody())
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isBadRequest());
+        assertNoDownloadTokenCreated();
+    }
+
+    @Test
+    public void manageWithANullEntryReturns400() throws Exception {
+        prepareEnvironment("NAME", Confirmation.ALLOW_ANONYMOUS);
+
+        getClient().perform(post("/api/core/clarinusermetadata/manage?bitstreamUUID=" + bitstream.getID())
+                        .content("[null]")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isBadRequest())
+                .andExpect(status().reason("Missing or Invalid User Data"));
+        assertNoDownloadTokenCreated();
     }
 
     @Test
@@ -1173,6 +1205,88 @@ public class ClarinUserMetadataRestControllerIT extends AbstractControllerIntegr
                 .andExpect(jsonPath("$.page.totalElements", is(2)));
     }
 
+    @Test
+    public void manageZipSendTokenLicenceWithoutEmailStoresNothing() throws Exception {
+        Item item = createArchivedItemWithRequiredInfo("SEND_TOKEN,NAME");
+
+        getClient().perform(post("/api/core/clarinusermetadata/manage/zip?itemUUID=" + item.getID())
+                        .content(userMetadataBody())
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isBadRequest());
+        assertNoDownloadTokenCreated();
+    }
+
+    @Test
+    public void manageZipValidatesTheKeysOfEveryLicence() throws Exception {
+        Item item = createArchivedItemWithRequiredInfo("NAME", "NAME,ADDRESS");
+
+        getClient().perform(post("/api/core/clarinusermetadata/manage/zip?itemUUID=" + item.getID())
+                        .content(userMetadataBody())
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isBadRequest());
+        assertNoDownloadTokenCreated();
+    }
+
+    @Test
+    public void manageZipStoresForEachFileOnlyItsLicenceKeys() throws Exception {
+        Item item = createArchivedItemWithRequiredInfo("NAME", "ADDRESS");
+        List<Bitstream> files = item.getBundles("ORIGINAL").get(0).getBitstreams();
+
+        getClient().perform(post("/api/core/clarinusermetadata/manage/zip?itemUUID=" + item.getID())
+                        .content(userMetadataBody("ADDRESS", "Test address"))
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk());
+
+        Map<UUID, List<String>> keysByFile = new HashMap<>();
+        EPerson currentUser = context.getCurrentUser();
+        context.setCurrentUser(admin);
+        try {
+            for (ClarinUserMetadata metadata : clarinUserMetadataService.findAll(context)) {
+                Bitstream file = metadata.getTransaction().getLicenseResourceMapping().getBitstream();
+                keysByFile.computeIfAbsent(file.getID(), id -> new ArrayList<>()).add(metadata.getMetadataKey());
+            }
+        } finally {
+            context.setCurrentUser(currentUser);
+        }
+        assertEquals(Map.of(files.get(0).getID(), List.of("NAME"), files.get(1).getID(), List.of("ADDRESS")),
+                keysByFile);
+    }
+
+    @Test
+    public void manageZipEmailsTheTokenWhenAnyLicenceRequiresIt() throws Exception {
+        Item item = createArchivedItemWithRequiredInfo("NAME", "SEND_TOKEN,NAME");
+
+        assertTokenEmailed("/api/core/clarinusermetadata/manage/zip?itemUUID=" + item.getID());
+    }
+
+    private void assertTokenEmailed(String endpoint) throws Exception {
+        String recipient = "test@test.edu";
+        Email userMail = Mockito.mock(Email.class);
+        Email adminMail = Mockito.mock(Email.class);
+        try (MockedStatic<Email> emailMock = Mockito.mockStatic(Email.class)) {
+            emailMock.when(() -> Email.getEmail(any())).thenReturn(userMail, adminMail);
+
+            getClient().perform(post(endpoint)
+                            .content(userMetadataBody("EXTRA_EMAIL", recipient))
+                            .contentType(MediaType.APPLICATION_JSON))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$", is(CHECK_EMAIL_RESPONSE_CONTENT)));
+            verify(userMail).addRecipient(recipient);
+            verify(userMail).send();
+        }
+    }
+
+    private byte[] userMetadataBody(String extraKey, String extraValue) throws Exception {
+        return new ObjectMapper().writeValueAsBytes(List.of(
+                Map.of("metadataKey", "NAME", "metadataValue", "Test"),
+                Map.of("metadataKey", extraKey, "metadataValue", extraValue)));
+    }
+
+    private Item createArchivedItemWithRequiredInfo(String... requiredInfo) throws Exception {
+        return createArchivedItemWithLicensedFiles(
+                Collections.nCopies(requiredInfo.length, Confirmation.ALLOW_ANONYMOUS), List.of(requiredInfo));
+    }
+
     /**
      * Create an archived item, readable by anonymous users, with one ORIGINAL file per given licence confirmation.
      * Every file gets its own licence.
@@ -1187,17 +1301,23 @@ public class ClarinUserMetadataRestControllerIT extends AbstractControllerIntegr
      */
     private Item createArchivedItemWithLicensedFiles(String requiredInfo, Confirmation... confirmations)
             throws Exception {
+        return createArchivedItemWithLicensedFiles(List.of(confirmations),
+                Collections.nCopies(confirmations.length, requiredInfo));
+    }
+
+    private Item createArchivedItemWithLicensedFiles(List<Confirmation> confirmations, List<String> requiredInfo)
+            throws Exception {
         context.turnOffAuthorisationSystem();
         parentCommunity = CommunityBuilder.createCommunity(context).build();
         Collection col = CollectionBuilder.createCollection(context, parentCommunity).build();
         Item item = ItemBuilder.createItem(context, col).withTitle("Licensed item").build();
         // Licence labels are unique, so all licences share one label
         ClarinLicenseLabel clarinLicenseLabel = createClarinLicenseLabel("lbl", false, "Test Title");
-        for (int i = 0; i < confirmations.length; i++) {
+        for (int i = 0; i < confirmations.size(); i++) {
             ClarinLicense license = ClarinLicenseBuilder.createClarinLicense(context).build();
-            license.setConfirmation(confirmations[i]);
+            license.setConfirmation(confirmations.get(i));
             license.setDefinition("Def");
-            license.setRequiredInfo(requiredInfo);
+            license.setRequiredInfo(requiredInfo.get(i));
             license.setName("License " + i);
             license.setLicenseLabels(new HashSet<>(List.of(clarinLicenseLabel)));
             clarinLicenseService.update(context, license);

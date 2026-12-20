@@ -213,6 +213,7 @@ public class ItemImport extends DSpaceRunnable<ItemImportScriptConfiguration> {
         // start
         ItemImportService itemImportService = ItemImportServiceFactory.getInstance()
                 .getItemImportService();
+        String extractedDir = null;
         try {
             itemImportService.setTest(isTest);
             itemImportService.setExcludeContent(isExcludeContent);
@@ -226,6 +227,7 @@ public class ItemImport extends DSpaceRunnable<ItemImportScriptConfiguration> {
                 context.turnOffAuthorisationSystem();
 
                 readZip(context, itemImportService);
+                extractedDir = sourcedir;
 
                 process(context, itemImportService, mycollections);
 
@@ -243,8 +245,8 @@ public class ItemImport extends DSpaceRunnable<ItemImportScriptConfiguration> {
         } finally {
             if (zip) {
                 // if zip file was valid then clean sourcedir
-                if (zipvalid && sourcedir != null && new File(sourcedir).exists()) {
-                    FileUtils.deleteDirectory(new File(sourcedir));
+                if (zipvalid && extractedDir != null && new File(extractedDir).exists()) {
+                    FileUtils.deleteDirectory(new File(extractedDir));
                 }
 
                 // clean workdir

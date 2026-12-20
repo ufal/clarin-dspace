@@ -23,7 +23,8 @@
     <!-- ms:amount is an xs:float; a negative size is a typo, so "-" is not accepted and the file size is used -->
     <xsl:variable name="PLAIN_AMOUNT_REGEX" select="'^\+?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$'"/>
     <!-- 30,000,000 / 5 490 000 000 / 19,376.84 - only groups of exactly three digits, "1,5" stays ambiguous -->
-    <xsl:variable name="THOUSANDS_AMOUNT_REGEX" select="'^\+?[0-9]{1,3}([,\s&#160;][0-9]{3})+(\.[0-9]+)?$'"/>
+    <xsl:variable name="THOUSANDS_AMOUNT_REGEX"
+                  select="'^\+?[0-9]{1,3}([,\s&#160;])[0-9]{3}(\1[0-9]{3})*(\.[0-9]+)?$'"/>
     <xsl:variable name="THOUSANDS_SEPARATOR_REGEX" select="'[,\s&#160;]'"/>
     <xsl:variable name="LANGUAGE_CODE_REGEX" select="'^[a-z]{2,3}$'"/>
     <!-- what submitters type into a local.sponsor component when there is nothing to say (compared lower-cased) -->
@@ -41,6 +42,10 @@
 
     <xsl:variable name="type"
                   select="/doc:metadata/doc:element[@name='dc']/doc:element[@name='type']/doc:element/doc:field[@name='value']/text()"/>
+
+    <xsl:variable name="toolLanguageNames"
+                  select="if ($type = 'toolService' and empty($isoLanguages))
+                          then $languageNames[normalize-space(.) != ''] else ()"/>
 
     <xsl:variable name="upperType">
         <xsl:value-of select="translate(substring($type,1,1), $LOWER_CHARS, $UPPER_CHARS)"/>
@@ -366,8 +371,11 @@
     </xsl:template>
 
     <xsl:template name="lingualityAndLanguges">
+        <xsl:variable name="languages" as="element(ms:language)*">
+            <xsl:call-template name="Languages"/>
+        </xsl:variable>
         <ms:lingualityType>
-            <xsl:variable name="langCount" select="count($isoLanguages)"/>
+            <xsl:variable name="langCount" select="count($languages)"/>
             <xsl:text>http://w3id.org/meta-share/meta-share/</xsl:text>
             <xsl:choose>
                 <xsl:when test="$langCount=1">monolingual</xsl:when>
@@ -376,7 +384,7 @@
             </xsl:choose>
         </ms:lingualityType>
         <ms:multilingualityType>http://w3id.org/meta-share/meta-share/unspecified</ms:multilingualityType>
-        <xsl:call-template name="Languages"/>
+        <xsl:copy-of select="$languages"/>
     </xsl:template>
 
     <xsl:template name="commonCorpusMediaElements">
@@ -756,7 +764,7 @@ elg.xml:62: element typeOfVideoContent: Schemas validity error : Element '{http:
             <xsl:variable name="languageDependent">
                 <xsl:choose>
                     <!-- ELG requires a language on the input and output of a language dependent tool -->
-                    <xsl:when test="empty($isoLanguages)">false</xsl:when>
+                    <xsl:when test="empty($isoLanguages) and empty($toolLanguageNames)">false</xsl:when>
                     <xsl:when test="/doc:metadata/doc:element[@name='metashare']/doc:element[@name='ResourceInfo#ResourceComponentType#ToolServiceInfo']/doc:element[@name='languageDependent']/doc:element/doc:field[@name='value']">
                         <xsl:value-of select="/doc:metadata/doc:element[@name='metashare']/doc:element[@name='ResourceInfo#ResourceComponentType#ToolServiceInfo']/doc:element[@name='languageDependent']/doc:element/doc:field[@name='value']"/>
                     </xsl:when>
@@ -1174,6 +1182,11 @@ elg.xml:62: element typeOfVideoContent: Schemas validity error : Element '{http:
         <xsl:for-each select="$isoLanguages[not(. = ('und', 'mis')) or . = $firstUncoded]">
             <xsl:call-template name="Language">
                 <xsl:with-param name="value" select="."/>
+            </xsl:call-template>
+        </xsl:for-each>
+        <xsl:for-each select="$toolLanguageNames">
+            <xsl:call-template name="language_without_code">
+                <xsl:with-param name="name" select="string(.)"/>
             </xsl:call-template>
         </xsl:for-each>
     </xsl:template>

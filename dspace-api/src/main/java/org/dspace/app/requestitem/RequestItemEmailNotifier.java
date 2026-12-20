@@ -253,19 +253,23 @@ public class RequestItemEmailNotifier {
                             //#8636 Anyone receiving the email can respond to the request
                             // without authenticating into DSpace
                             context.turnOffAuthorisationSystem();
-                            InputStream is = bitstreamService.retrieve(context, bitstream);
-                            email.addAttachment(
-                                    is,
-                                    bitstream.getName(),
-                                    bitstream.getFormat(context).getMIMEType());
-                            context.restoreAuthSystemState();
-                            bitstreamInputStreams.add(is);
+                            try {
+                                InputStream is = bitstreamService.retrieve(context, bitstream);
+                                email.addAttachment(
+                                        is,
+                                        bitstream.getName(),
+                                        bitstream.getFormat(context).getMIMEType());
+                                bitstreamInputStreams.add(is);
+                            } finally {
+                                context.restoreAuthSystemState();
+                            }
                         } else {
                             LOG.warn(LogHelper.getHeader(context,
                                     "refused_attach_requestItem",
                                     "request_id={},bitstream_id={}"),
                                     ri.getID(),
                                     bitstream == null ? "null" : bitstream.getID());
+                            throw new IOException("Refused to attach the requested bitstream");
                         }
                     }
                 }

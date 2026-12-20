@@ -8,10 +8,10 @@
 package org.dspace.app.configuration.service;
 
 import java.io.IOException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.Arrays;
@@ -212,15 +212,26 @@ public class ConfigFileServiceImpl implements ConfigFileService {
             return null;
         }
 
-        // Create timestamped backup filename
-        String timestamp = String.valueOf(System.currentTimeMillis());
-        String fileName = filePath.getFileName().toString();
-        String backupName = fileName + ".backup." + timestamp;
-        Path backupPath = getBackupDirectory().resolve(backupName);
+        Path configDir = getConfigDirectory().toAbsolutePath().normalize();
+        Path parent = filePath.toAbsolutePath().normalize().getParent();
+        // Keep the config-relative folder so files with the same name get separate backups.
+        Path backupDir = parent.startsWith(configDir)
+                ? getBackupDirectory().resolve(configDir.relativize(parent))
+                : getBackupDirectory();
+        String backupName = filePath.getFileName() + ".backup." + backupTimestamp();
 
         try {
-            Files.createDirectories(backupPath.getParent());
-            Files.copy(filePath, backupPath, StandardCopyOption.REPLACE_EXISTING);
+            Files.createDirectories(backupDir);
+            Path backupPath = backupDir.resolve(backupName);
+            int suffix = 1;
+            while (true) {
+                try {
+                    Files.copy(filePath, backupPath);
+                    break;
+                } catch (FileAlreadyExistsException e) {
+                    backupPath = backupDir.resolve(backupName + "-" + suffix++);
+                }
+            }
             log.info("Configuration backup created: {} -> {}", filePath.getFileName(), backupPath.getFileName());
             return backupPath;
 
@@ -228,6 +239,11 @@ public class ConfigFileServiceImpl implements ConfigFileService {
             log.error("Failed to create backup of '{}': {}", filePath, e.getMessage(), e);
             throw new IOException("Failed to create backup of '" + filePath + "': " + e.getMessage(), e);
         }
+    }
+
+    /** Returns the timestamp used in backup filenames. */
+    protected String backupTimestamp() {
+        return String.valueOf(System.currentTimeMillis());
     }
 
     @Override

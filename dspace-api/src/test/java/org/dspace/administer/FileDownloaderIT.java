@@ -49,6 +49,7 @@ import org.mockserver.model.Delay;
 public class FileDownloaderIT extends AbstractIntegrationTestWithDatabase {
 
     private static final String ALLOWED_INTERNAL_HOSTS = "file-downloader.allowed-internal-hosts";
+    private static final String CONNECT_TIMEOUT = "file-downloader.connect-timeout";
     private static final String READ_TIMEOUT = "file-downloader.read-timeout";
     private static final String[] JVM_PROXY_PROPERTIES = {"http.proxyHost", "http.proxyPort", "http.nonProxyHosts"};
 
@@ -160,6 +161,25 @@ public class FileDownloaderIT extends AbstractIntegrationTestWithDatabase {
     public void resetAllowedInternalHosts() {
         configurationService.setProperty(ALLOWED_INTERNAL_HOSTS, null);
         configurationService.setProperty(READ_TIMEOUT, null);
+    }
+
+    @Test
+    public void testNonPositiveTimeoutIsRejected() throws Exception {
+        String[] args = new String[] {"file-downloader", "-w", workspaceItem.getID().toString(),
+                "-u", String.format("http://localhost:%s/test", mockServerRule.getPort()),
+                "-e", eperson.getEmail()};
+
+        configurationService.setProperty(READ_TIMEOUT, 0);
+        IllegalArgumentException read = assertThrows(IllegalArgumentException.class, () -> runDSpaceScript(args));
+        assertTrue(read.getMessage(), read.getMessage().contains(READ_TIMEOUT));
+        assertTrue(read.getMessage(), read.getMessage().contains("0"));
+
+        configurationService.setProperty(READ_TIMEOUT, null);
+        configurationService.setProperty(CONNECT_TIMEOUT, -1);
+        IllegalArgumentException connect = assertThrows(IllegalArgumentException.class, () -> runDSpaceScript(args));
+        assertTrue(connect.getMessage(), connect.getMessage().contains(CONNECT_TIMEOUT));
+        assertTrue(connect.getMessage(), connect.getMessage().contains("-1"));
+        mockServerRule.getClient().verifyZeroInteractions();
     }
 
     /** A server that accepts the request and never answers fails the download once the read timeout passes. */

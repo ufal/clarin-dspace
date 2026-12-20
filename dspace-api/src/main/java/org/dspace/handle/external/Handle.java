@@ -73,18 +73,19 @@ public class Handle {
         this.handle = handle;
         //similar to HandlePlugin
         String[] splits = magicURL.split(MAGIC_BEAN, MAGIC_URL_PARTS);
-        this.url = splits[splits.length - 1];
-        this.title = splits[1];
-        this.repository = splits[2];
-        this.submitdate = splits[3];
-        this.reportemail = splits[4];
-        if (isNotBlank(splits[5])) {
+        int urlIndex = splits.length - 1;
+        this.url = splits[urlIndex];
+        this.title = 1 < urlIndex ? splits[1] : null;
+        this.repository = 2 < urlIndex ? splits[2] : null;
+        this.submitdate = 3 < urlIndex ? splits[3] : null;
+        this.reportemail = 4 < urlIndex ? splits[4] : null;
+        if (5 < urlIndex && isNotBlank(splits[5])) {
             this.datasetName = splits[5];
         }
-        if (isNotBlank(splits[6])) {
+        if (6 < urlIndex && isNotBlank(splits[6])) {
             this.datasetVersion = splits[6];
         }
-        if (isNotBlank(splits[7])) {
+        if (7 < urlIndex && isNotBlank(splits[7])) {
             this.query = splits[7];
         }
         // same check as hideToken: in an incomplete magic URL the last part is the target url, not a token

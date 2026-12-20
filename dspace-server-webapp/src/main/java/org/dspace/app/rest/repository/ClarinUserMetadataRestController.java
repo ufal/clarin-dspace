@@ -23,8 +23,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -142,77 +144,68 @@ public class ClarinUserMetadataRestController {
             throw new NotFoundException("Cannot find the item with ID: " + itemUUID);
         }
         authorizeService.authorizeAction(context, item, Constants.READ);
-        // Load the name and handle because they are used in the email. They must be loaded before `context.commit()`
-        // detaches the item, otherwise `sendEmailWithDownloadLink` throws an exception about Lazy loading.
+        // Load the name because it is used in the email, and it must be loaded before the `sendEmailWithDownloadLink`
+        // method otherwise it will throw an exception about Lazy loading.
         item.getName();
-        String itemHandle = item.getHandle();
 
         boolean shouldEmailToken = false;
         ClarinLicense clarinLicense = null;
         Set<String> requiredInfoKeys = new HashSet<>();
 
-        List<Bundle> bundles = item.getBundles("ORIGINAL");
-        if (!bundles.isEmpty()) {
-            List<Bitstream> bitstreams = bundles.get(0).getBitstreams();
-            if (!bitstreams.isEmpty()) {
-                ClarinLicenseResourceMapping clarinLicenseResourceMapping =
-                        this.getLicenseResourceMapping(context, bitstreams.get(0).getID());
-                clarinLicense = getClarinLicense(clarinLicenseResourceMapping);
-                shouldEmailToken = this.shouldEmailToken(clarinLicenseResourceMapping);
-                requiredInfoKeys.addAll(getRequiredInfoKeys(clarinLicense));
-            }
-        }
+        Map<ClarinLicenseResourceMapping, Set<String>> keysByMapping = new LinkedHashMap<>();
 
-        // Check every file before any user metadata or download token is written, so the strictest licence wins.
-        for (Bundle original : bundles) {
+        // Check every file before any user metadata or download token is written, combining all licence requirements.
+        for (Bundle original : item.getBundles("ORIGINAL")) {
             for (Bitstream bitstream : original.getBitstreams()) {
                 this.authorizeBitstreamRead(context, bitstream);
-                ClarinLicense bitstreamLicense =
-                        this.getClarinLicense(this.getLicenseResourceMapping(context, bitstream.getID()));
+                // Get mapping between clarin license and the bitstream
+                ClarinLicenseResourceMapping clarinLicenseResourceMapping =
+                        this.getLicenseResourceMapping(context, bitstream.getID());
+                ClarinLicense bitstreamLicense = this.getClarinLicense(clarinLicenseResourceMapping);
                 if (Objects.isNull(currentUser) &&
                         (bitstreamLicense.getConfirmation() != Confirmation.ALLOW_ANONYMOUS)) {
                     throw new AuthorizeException("Anonymous user is not allowed to get access token");
                 }
+                Set<String> keys = getRequiredInfoKeys(bitstreamLicense);
+                keysByMapping.put(clarinLicenseResourceMapping, keys);
+                requiredInfoKeys.addAll(keys);
+                shouldEmailToken |= this.shouldEmailToken(clarinLicenseResourceMapping);
             }
         }
 
         ClarinUserMetadataRest[] clarinUserMetadataRestArray = getClarinUserMetadata(request);
         checkForRequiredInfoKeys(clarinUserMetadataRestArray, requiredInfoKeys);
-        List<ClarinUserMetadataRest> clarinUserMetadataRestList = (clarinLicense == null)
-                ? Arrays.asList(clarinUserMetadataRestArray)
-                : getFilteredUserMetadataForClarinLicense(clarinUserMetadataRestArray, requiredInfoKeys);
+        List<ClarinUserMetadataRest> firstFileMetadata = null;
 
-        for (Bundle original : bundles) {
-            List<Bitstream> bss = original.getBitstreams();
-            for (Bitstream bitstream : bss) {
-                UUID bitstreamUUID = bitstream.getID();
-                // Get mapping between clarin license and the bitstream
-                ClarinLicenseResourceMapping clarinLicenseResourceMapping =
-                        this.getLicenseResourceMapping(context, bitstreamUUID);
-                if (Objects.isNull(clarinLicenseResourceMapping)) {
-                    throw new NotFoundException("Cannot find the license resource mapping between clarin license" +
-                            " and the bitstream");
-                }
-                if (Objects.isNull(currentUser)) {
-                    // The user is not signed in
-                    this.processNonSignedInUser(context, clarinUserMetadataRestList, clarinLicenseResourceMapping,
-                            downloadToken);
+        for (Map.Entry<ClarinLicenseResourceMapping, Set<String>> entry : keysByMapping.entrySet()) {
+            ClarinLicenseResourceMapping clarinLicenseResourceMapping = entry.getKey();
+            List<ClarinUserMetadataRest> clarinUserMetadataRestList = getFilteredUserMetadataForClarinLicense(
+                    clarinUserMetadataRestArray, entry.getValue());
+            if (clarinLicense == null) {
+                clarinLicense = getClarinLicense(clarinLicenseResourceMapping);
+                firstFileMetadata = clarinUserMetadataRestList;
+            }
+            if (Objects.isNull(currentUser)) {
+                // The user is not signed in
+                this.processNonSignedInUser(context, clarinUserMetadataRestList, clarinLicenseResourceMapping,
+                        downloadToken);
 
-                } else {
-                    // The user is signed in
-                    this.processSignedInUser(context, currentUser, clarinUserMetadataRestList,
-                            clarinLicenseResourceMapping, downloadToken);
-                }
+            } else {
+                // The user is signed in
+                this.processSignedInUser(context, currentUser, clarinUserMetadataRestList,
+                        clarinLicenseResourceMapping, downloadToken);
             }
         }
 
+        String itemHandle = shouldEmailToken ? item.getHandle() : null;
         context.commit();
         if (clarinLicense != null && shouldEmailToken) {
             // If yes - send token to e-mail
             try {
-                String email = getEmailFromUserMetadata(clarinUserMetadataRestList);
+                String email = getEmailFromUserMetadata(
+                        getFilteredUserMetadataForClarinLicense(clarinUserMetadataRestArray, requiredInfoKeys));
                 this.sendEmailWithDownloadLink(context, item, clarinLicense,
-                        email, downloadToken, null, MailType.ALLZIP, clarinUserMetadataRestList, itemHandle);
+                        email, downloadToken, null, MailType.ALLZIP, firstFileMetadata, itemHandle);
             } catch (MessagingException e) {
                 log.error("Cannot send the download email because: " + e.getMessage());
                 throw new RuntimeException("Cannot send the download email because: " + e.getMessage());
@@ -713,7 +706,8 @@ public class ClarinUserMetadataRestController {
         } catch (JsonProcessingException ex) {
             throw new DSpaceBadRequestException("Missing or Invalid User Data", ex);
         }
-        if (Objects.isNull(clarinUserMetadataRestArray)) {
+        if (Objects.isNull(clarinUserMetadataRestArray) ||
+                Arrays.stream(clarinUserMetadataRestArray).anyMatch(Objects::isNull)) {
             throw new DSpaceBadRequestException("Missing or Invalid User Data");
         }
         return clarinUserMetadataRestArray;
@@ -721,7 +715,7 @@ public class ClarinUserMetadataRestController {
 
     /**
      * Gets the required info keys for the given ClarinLicense.
-     * Note that "SEND_TOKEN" is not considered required.
+     * "SEND_TOKEN" requires "EXTRA_EMAIL".
      *
      * @param clarinLicense the ClarinLicense object to get required info keys from
      * @return Set of required info keys for the given ClarinLicense
@@ -730,7 +724,8 @@ public class ClarinUserMetadataRestController {
         return Optional.ofNullable(clarinLicense.getRequiredInfo())
                 .map(requiredInfo -> Arrays.stream(requiredInfo.split(","))
                         .map(String::trim)
-                        .filter(s -> StringUtils.isNotBlank(s) && !"SEND_TOKEN".equals(s))
+                        .filter(StringUtils::isNotBlank)
+                        .map(s -> SEND_TOKEN.equals(s) ? EXTRA_EMAIL : s)
                         .collect(Collectors.toSet()))
                 .orElse(new HashSet<>());
     }

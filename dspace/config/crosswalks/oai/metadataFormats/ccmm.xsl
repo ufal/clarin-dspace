@@ -59,6 +59,7 @@
     <xsl:variable name="FORD_HUMANITIES" select="('60000', '60000', 'Humanities and the arts', 'Humanitní vědy a umění')"/>
     <!-- what a contact's email must look like to be published as one -->
     <xsl:variable name="mailPattern" select="'^[^\s@]+@[^\s@]+\.[^\s@]+$'"/>
+    <xsl:variable name="BARE_DOI_PATTERN" select="'^10\.[0-9]+(\.[0-9]+)*/\S+$'"/>
 
     <!--
         The organization that runs the repository: the Data Manager of every record, the Publisher
@@ -182,8 +183,10 @@
         migrated from the old Drupal catalogue.  field_year is the year the resource itself was
         created, which is the only creation date DSpace holds.
     -->
-    <xsl:variable name="amBlob"
-        select="string-join(/doc:metadata/doc:element[@name='local']/doc:element[@name='additional']/doc:element[@name='metadata']/doc:element/doc:field[@name='value'], '&#10;')"/>
+    <xsl:variable name="amValues"
+        select="/doc:metadata/doc:element[@name='local']/doc:element[@name='additional']
+                /doc:element[@name='metadata']/doc:element/doc:field[@name='value']"/>
+    <xsl:variable name="amBlob" select="string-join($amValues, '&#10;')"/>
     <xsl:variable name="fieldYear"
         select="if (matches($amBlob, 'field_year\)\s*:\s*[0-9]{4}'))
                 then replace($amBlob, '^.*field_year\)\s*:\s*([0-9]{4}).*$', '$1', 's')
@@ -239,8 +242,6 @@
         contains none itself, so a URL value keeps its "//".
     -->
     <xsl:variable name="amLines" select="tokenize($amBlob, '&#10;')"/>
-    <xsl:variable name="amPublications"
-        select="for $l in $amLines[contains(., 'field_publications):')] return normalize-space(substring-after($l, ':'))"/>
     <xsl:variable name="amWebservice"
         select="for $l in $amLines[contains(., 'field_tool_webservice_link):')] return normalize-space(substring-after($l, ':'))"/>
     <xsl:variable name="amDoclink"
@@ -268,10 +269,8 @@
               | /doc:metadata/doc:element[@name='dc']/doc:element[@name='creator']/doc:element/doc:field[@name='value']"/>
     <xsl:variable name="otherValues"
         select="/doc:metadata/doc:element[@name='dc']/doc:element[@name='contributor']/doc:element[@name='other']/doc:element/doc:field[@name='value']"/>
-    <xsl:variable name="hasRealCreator"
-        select="exists(($creatorValues, $otherValues)[not(matches(normalize-space(.), '^\(:un'))
-                                                  and lower-case(normalize-space(.)) != 'et al.'
-                                                  and normalize-space(.) != ''])"/>
+    <xsl:variable name="hasAuthor" select="exists(cw:agentNames($creatorValues))"/>
+    <xsl:variable name="hasRealCreator" select="$hasAuthor or exists(cw:agentNames($otherValues))"/>
     <!-- local.language.name is DSpace's positional English name for the same list -->
     <xsl:variable name="languageNames"
         select="/doc:metadata/doc:element[@name='local']/doc:element[@name='language']/doc:element[@name='name']/doc:element/doc:field[@name='value']"/>
@@ -506,6 +505,7 @@
     <!-- identifier                                                    -->
     <!-- ============================================================ -->
     <xsl:template name="Identifiers">
+        <xsl:variable name="identifiers" as="element(ccmm:identifier)*">
         <!-- Handle identifier -->
         <xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='identifier']/doc:element[@name='uri']/doc:element/doc:field[@name='value']">
             <xsl:if test="contains(., 'hdl.handle.net') or contains(., '/handle/')">
@@ -543,9 +543,10 @@
             was found from dc.identifier.uri/doi. This covers cases where
             dc.identifier.uri exists but contains non-Handle URIs.
         -->
-        <xsl:if test="not(doc:metadata/doc:element[@name='dc']/doc:element[@name='identifier']/doc:element[@name='uri']/doc:element/doc:field[@name='value'][contains(., 'hdl.handle.net') or contains(., '/handle/')]) and not(doc:metadata/doc:element[@name='dc']/doc:element[@name='identifier']/doc:element[@name='doi']/doc:element/doc:field[@name='value'])">
-            <xsl:if test="doc:metadata/doc:element[@name='others']/doc:field[@name='handle']">
-                <xsl:variable name="h" select="normalize-space((doc:metadata/doc:element[@name='others']/doc:field[@name='handle'])[1])"/>
+        <xsl:if test="not($handleUri) and not($dcIdentifier/doc:element[@name='doi']/doc:element
+                                              /doc:field[@name='value'][normalize-space(.) != ''])">
+            <xsl:variable name="h" select="normalize-space($handleField)"/>
+            <xsl:if test="$h != ''">
                 <ccmm:identifier>
                     <ccmm:iri><xsl:value-of select="concat('http://hdl.handle.net/', $h)"/></ccmm:iri>
                     <ccmm:value><xsl:value-of select="$h"/></ccmm:value>
@@ -556,11 +557,11 @@
                 </ccmm:identifier>
             </xsl:if>
         </xsl:if>
+        </xsl:variable>
+        <xsl:sequence select="$identifiers"/>
         <!-- identifier is 1..unbounded; a record with no identifier at all falls back to the
              OAI identifier, which every XOAI record carries -->
-        <xsl:if test="not(doc:metadata/doc:element[@name='dc']/doc:element[@name='identifier']/doc:element/doc:field[@name='value'])
-                  and not(doc:metadata/doc:element[@name='dc']/doc:element[@name='identifier']/doc:element/doc:element/doc:field[@name='value'])
-                  and not(doc:metadata/doc:element[@name='others']/doc:field[@name='handle'])">
+        <xsl:if test="empty($identifiers)">
             <ccmm:identifier>
                 <ccmm:value><xsl:value-of select="normalize-space((doc:metadata/doc:element[@name='others']/doc:field[@name='identifier'], doc:metadata/doc:element[@name='others']/doc:field[@name='itemId'], 'urn:x-ccmm:unidentified')[1])"/></ccmm:value>
                 <ccmm:scheme>
@@ -671,26 +672,28 @@
         -->
         <xsl:call-template name="AgentRelations">
             <xsl:with-param name="values" select="$otherValues"/>
-            <xsl:with-param name="roleIri" select="if (exists($creatorValues))
+            <xsl:with-param name="roleIri" select="if ($hasAuthor)
                 then 'https://vocabs.ccmm.cz/registry/codelist/AgentRole/Contributor/Other'
                 else 'https://vocabs.ccmm.cz/registry/codelist/AgentRole/Creator'"/>
-            <xsl:with-param name="roleLabel" select="if (exists($creatorValues)) then 'Other' else 'Creator'"/>
+            <xsl:with-param name="roleLabel" select="if ($hasAuthor) then 'Other' else 'Creator'"/>
         </xsl:call-template>
         <!--
             dc.publisher -> Publisher.  Publisher is a top-level role in the CCMM AgentRole
             codelist alongside Creator and Contributor; Distributor exists only below
             Contributor/ and would demote the publisher to a kind of contributor.
         -->
+        <xsl:variable name="publisherValues"
+            select="doc:metadata/doc:element[@name='dc']/doc:element[@name='publisher']/doc:element
+                    /doc:field[@name='value']"/>
         <xsl:call-template name="AgentRelations">
-            <xsl:with-param name="values" select="doc:metadata/doc:element[@name='dc']/doc:element[@name='publisher']/doc:element/doc:field[@name='value']"/>
+            <xsl:with-param name="values" select="$publisherValues"/>
             <xsl:with-param name="roleIri" select="'https://vocabs.ccmm.cz/registry/codelist/AgentRole/Publisher'"/>
             <xsl:with-param name="roleLabel" select="'Publisher'"/>
             <xsl:with-param name="preferOrganization" select="true()"/>
         </xsl:call-template>
         <!--
-            CCMM asks every dataset to name a creator and a publisher.  Where the record names
-            neither, an explicit ANVL "unknown" is published rather than nothing at all, so the
-            absence is stated instead of being silently omitted.
+            CCMM asks every dataset to name a creator and a publisher.  A missing creator is
+            stated as ANVL "unknown", a missing publisher falls back to the repository.
         -->
         <xsl:if test="not($hasRealCreator)">
             <ccmm:qualified_relation>
@@ -701,7 +704,7 @@
                 </ccmm:role>
             </ccmm:qualified_relation>
         </xsl:if>
-        <xsl:if test="not(doc:metadata/doc:element[@name='dc']/doc:element[@name='publisher']/doc:element/doc:field[@name='value'])">
+        <xsl:if test="empty(cw:agentNames($publisherValues))">
             <ccmm:qualified_relation>
                 <ccmm:relation>
                     <xsl:call-template name="RepositoryOrganization"/>
@@ -718,6 +721,13 @@
         </xsl:call-template>
     </xsl:template>
 
+    <!-- ANVL placeholders and "et al." name nobody -->
+    <xsl:function name="cw:agentNames" as="xs:string*">
+        <xsl:param name="values"/>
+        <xsl:sequence select="for $value in $values return tokenize(normalize-space($value), '\s*;\s*')
+                              [. != '' and not(matches(., '^\(:un')) and lower-case(.) != 'et al.']"/>
+    </xsl:function>
+
     <!--
         One qualified_relation per agent named in $values.  DSpace stores each agent as a value of
         its own; a legacy value that packs several ("A; B; C") is split on semicolons only.  Commas
@@ -730,28 +740,20 @@
         <xsl:param name="roleLabel"/>
         <xsl:param name="preferOrganization" select="false()"/>
         <xsl:param name="alwaysPerson" select="false()"/>
-        <xsl:for-each select="$values">
-            <xsl:variable name="raw" select="normalize-space(.)"/>
-            <xsl:variable name="agents" select="tokenize($raw, '\s*;\s*')"/>
-            <xsl:for-each select="$agents">
-                <xsl:variable name="v" select="normalize-space(.)"/>
-                <!-- ANVL placeholders and "et al." name nobody -->
-                <xsl:if test="$v != '' and not(matches($v, '^\(:un')) and lower-case($v) != 'et al.'">
-                    <ccmm:qualified_relation>
-                        <ccmm:relation>
-                            <xsl:call-template name="AgentNode">
-                                <xsl:with-param name="v" select="$v"/>
-                                <xsl:with-param name="preferOrganization" select="$preferOrganization"/>
-                                <xsl:with-param name="alwaysPerson" select="$alwaysPerson"/>
-                            </xsl:call-template>
-                        </ccmm:relation>
-                        <ccmm:role>
-                            <ccmm:iri><xsl:value-of select="$roleIri"/></ccmm:iri>
-                            <ccmm:label xml:lang="en"><xsl:value-of select="$roleLabel"/></ccmm:label>
-                        </ccmm:role>
-                    </ccmm:qualified_relation>
-                </xsl:if>
-            </xsl:for-each>
+        <xsl:for-each select="cw:agentNames($values)">
+            <ccmm:qualified_relation>
+                <ccmm:relation>
+                    <xsl:call-template name="AgentNode">
+                        <xsl:with-param name="v" select="."/>
+                        <xsl:with-param name="preferOrganization" select="$preferOrganization"/>
+                        <xsl:with-param name="alwaysPerson" select="$alwaysPerson"/>
+                    </xsl:call-template>
+                </ccmm:relation>
+                <ccmm:role>
+                    <ccmm:iri><xsl:value-of select="$roleIri"/></ccmm:iri>
+                    <ccmm:label xml:lang="en"><xsl:value-of select="$roleLabel"/></ccmm:label>
+                </ccmm:role>
+            </ccmm:qualified_relation>
         </xsl:for-each>
     </xsl:template>
 
@@ -807,8 +809,8 @@
         <xsl:variable name="wrapper" select="string(../@name)"/>
         <xsl:attribute name="xml:lang">
             <xsl:choose>
-                <xsl:when test="matches($wrapper, '^[a-z]{2,3}(_[A-Za-z]{2,4})?$')">
-                    <xsl:value-of select="substring-before(concat($wrapper, '_'), '_')"/>
+                <xsl:when test="matches($wrapper, '^[a-z]{2,3}([_-][A-Za-z]{2,4})?$')">
+                    <xsl:value-of select="tokenize($wrapper, '[_-]')[1]"/>
                 </xsl:when>
                 <xsl:otherwise>und</xsl:otherwise>
             </xsl:choose>
@@ -957,6 +959,7 @@
                 <ccmm:label xml:lang="cs">Datum vytvoření</ccmm:label>
             </ccmm:date_type>
         </ccmm:time_reference>
+        <xsl:variable name="optional" as="element(ccmm:time_reference)*">
         <!-- dc.date.accessioned -> Accepted; a value FormatDate cannot express yields no reference -->
         <xsl:for-each select="$accessionedAll[matches(normalize-space(.), '^[0-9]{4}')]">
             <ccmm:time_reference>
@@ -991,6 +994,8 @@
                 </ccmm:date_type>
             </ccmm:time_reference>
         </xsl:for-each>
+        </xsl:variable>
+        <xsl:sequence select="$optional[ccmm:temporal_representation/ccmm:time_instant/*]"/>
     </xsl:template>
 
     <!-- ============================================================ -->
@@ -1257,6 +1262,20 @@
     -->
     <xsl:template name="ContactPoints">
         <xsl:variable name="cp" select="tokenize((doc:metadata/doc:element[@name='local']/doc:element[@name='contact']/doc:element[@name='person']/doc:element/doc:field[@name='value'])[1], ';')"/>
+        <xsl:variable name="contacts" as="element(cw:contact)*">
+            <xsl:for-each select="doc:metadata/doc:element[@name='local']/doc:element[@name='contact']
+                                  /doc:element[@name='person']/doc:element/doc:field[@name='value']">
+                <xsl:variable name="parts" select="tokenize(., ';')"/>
+                <!-- A missing surname can shift the address into the second slot. -->
+                <cw:contact given="{normalize-space($parts[1][not(contains(., '@'))])}"
+                            family="{normalize-space($parts[2][not(contains(., '@'))])}"
+                            org="{normalize-space($parts[4])}">
+                    <xsl:for-each select="$parts[position() le 3][contains(., '@')]">
+                        <cw:mail><xsl:value-of select="normalize-space(.)"/></cw:mail>
+                    </xsl:for-each>
+                </cw:contact>
+            </xsl:for-each>
+        </xsl:variable>
         <xsl:variable name="msBase" select="doc:metadata/doc:element[@name='metashare']"/>
         <xsl:variable name="msGiven" select="normalize-space(($msBase/doc:element[@name='ResourceInfo#ContactInfo#PersonInfo']/doc:element[@name='givenName']/doc:element/doc:field[@name='value'])[1])"/>
         <xsl:variable name="msSur"   select="normalize-space(($msBase/doc:element[@name='ResourceInfo#ContactInfo#PersonInfo']/doc:element[@name='surname']/doc:element/doc:field[@name='value'])[1])"/>
@@ -1290,21 +1309,18 @@
             own field wins over the migrated META-SHARE copy, which is only the fallback for an
             item without one.  The same person entered twice (another address) is one contact.
         -->
-        <xsl:variable name="cpNamed"
-            select="doc:metadata/doc:element[@name='local']/doc:element[@name='contact']/doc:element[@name='person']/doc:element/doc:field[@name='value']
-                    [normalize-space(string-join(tokenize(., ';')[position() le 2][not(contains(., '@'))], '')) != '']"/>
+        <xsl:variable name="cpNamed" select="$contacts[@given != '' or @family != '']"/>
         <xsl:variable name="given"  select="if ($cpNamed) then '' else normalize-space((($msGiven, $cp[1])[normalize-space(.) != ''], '')[1])"/>
         <xsl:variable name="family" select="if ($cpNamed) then '' else normalize-space((($msSur,   $cp[2])[normalize-space(.) != ''], '')[1])"/>
         <xsl:variable name="mail"   select="normalize-space((($msMail,  $cp[3])[normalize-space(.) != ''], '')[1])"/>
         <xsl:variable name="org"    select="normalize-space((($msOrg,   $cp[4])[normalize-space(.) != ''], '')[1])"/>
-        <xsl:for-each-group select="$cpNamed"
-            group-by="lower-case(concat(normalize-space(tokenize(., ';')[2]), ';', normalize-space(tokenize(., ';')[1])))">
-            <xsl:variable name="g" select="normalize-space(tokenize(., ';')[1])"/>
-            <xsl:variable name="f" select="normalize-space(tokenize(., ';')[2])"/>
+        <xsl:for-each-group select="$cpNamed" group-by="lower-case(concat(@family, ';', @given))">
+            <xsl:variable name="g" select="string(@given)"/>
+            <xsl:variable name="f" select="string(@family)"/>
             <!-- the META-SHARE copy fills in what the field leaves out, but only for the same person -->
             <xsl:variable name="sameAsMs" select="lower-case(concat($f, ';', $g)) = lower-case(concat($msSur, ';', $msGiven))"/>
-            <xsl:variable name="mails" select="distinct-values(for $v in current-group() return normalize-space(tokenize($v, ';')[3]))"/>
-            <xsl:variable name="orgs" select="distinct-values((for $v in current-group() return normalize-space(tokenize($v, ';')[4]))[. != ''])"/>
+            <xsl:variable name="mails" select="distinct-values(current-group()/cw:mail)"/>
+            <xsl:variable name="orgs" select="distinct-values(current-group()/@org[. != ''])"/>
             <xsl:call-template name="ContactPerson">
                 <xsl:with-param name="given" select="$g"/>
                 <xsl:with-param name="family" select="$f"/>
@@ -1608,30 +1624,40 @@
     <!-- ============================================================ -->
     <!-- funding_reference (optional, unbounded)                       -->
     <!-- ============================================================ -->
+    <xsl:function name="cw:sameGrant" as="xs:boolean">
+        <xsl:param name="sp" as="xs:string*"/>
+        <xsl:param name="parts" as="xs:string*"/>
+        <xsl:variable name="uri" select="normalize-space($sp[5])"/>
+        <xsl:variable name="code" select="normalize-space($sp[2])"/>
+        <xsl:variable name="award" select="normalize-space($parts[5])"/>
+        <!-- The agreement URI takes precedence.  A call code such as FP7-TEST-0000-0-900001
+             identifies the award only under its programme. -->
+        <xsl:sequence select="if (starts-with($uri, 'info:eu-repo/grantAgreement/'))
+                              then deep-equal(subsequence(tokenize($uri, '/'), 3, 3), subsequence($parts, 3, 3))
+                              else string-length($award) ge 4 and ($code = $award or
+                                   (starts-with($code, concat($parts[4], '-'))
+                                    and ends-with($code, concat('-', $award))))"/>
+    </xsl:function>
+
     <xsl:template name="FundingReferences">
-        <!--
-            The grant numbers already published from the info:eu-repo URIs.  local.sponsor spells
-            the same grant differently - "900001" there, "FP7-TEST-0000-0-900001" here - so the
-            guard below has to compare both ways round, not just look for one inside the other.
-        -->
-        <xsl:variable name="uriGrantCodes"
-            select="for $v in /doc:metadata/doc:element[@name='dc']/doc:element[@name='relation']/doc:element/doc:field[@name='value']
-                               [starts-with(normalize-space(.), 'info:eu-repo/grantAgreement/')]
-                    return normalize-space(tokenize(normalize-space($v), '/')[5])"/>
+        <!-- sponsors that yield a grant: something in code, funder or project -->
+        <xsl:variable name="sponsorValues"
+            select="doc:metadata/doc:element[@name='local']/doc:element[@name='sponsor']/doc:element/doc:field[@name='value']
+                    [some $p in tokenize(normalize-space(.), ';')[position() = (2, 3, 4)] satisfies normalize-space($p) != '']"/>
+        <xsl:variable name="uriGrants"
+            select="doc:metadata/doc:element[@name='dc']/doc:element[@name='relation']/doc:element
+                    /doc:field[@name='value'][starts-with(normalize-space(.), 'info:eu-repo/grantAgreement/')]
+                    [normalize-space(tokenize(., '/')[3]) != '' and normalize-space(tokenize(., '/')[5]) != '']"/>
         <xsl:variable name="deduped">
         <!--
             OpenAIRE grant agreements: info:eu-repo/grantAgreement/FUNDER/PROGRAMME/AWARD/...
             The guard names the whole prefix - any other info: URI (info:eu-repo/semantics/...,
             for instance) is not a grant and must not invent a funder.
         -->
-        <xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='relation']/doc:element/doc:field[@name='value']">
-            <xsl:variable name="parts" select="tokenize(normalize-space(.), '/')"/>
-            <xsl:if test="starts-with(normalize-space(.), 'info:eu-repo/grantAgreement/')
-                      and count($parts) &gt;= 5
-                      and normalize-space($parts[3]) != '' and normalize-space($parts[5]) != ''">
+            <xsl:for-each select="$uriGrants">
+                <xsl:variable name="parts" select="tokenize(normalize-space(.), '/')"/>
                 <!-- local.sponsor is "org;projectCode;funderName;projectName;infoUri" -->
-                <xsl:variable name="sponsor"
-                    select="(/doc:metadata/doc:element[@name='local']/doc:element[@name='sponsor']/doc:element/doc:field[@name='value'][contains(., $parts[5])])[1]"/>
+                <xsl:variable name="sponsor" select="$sponsorValues[cw:sameGrant(tokenize(., ';'), $parts)][1]"/>
                 <xsl:variable name="sponsorParts" select="tokenize(string($sponsor), ';')"/>
                 <xsl:variable name="sponsorFunder" select="normalize-space($sponsorParts[3])"/>
                 <xsl:variable name="sponsorProject" select="normalize-space($sponsorParts[4])"/>
@@ -1659,11 +1685,10 @@
                         </ccmm:organization>
                     </ccmm:funder>
                 </ccmm:funding_reference>
-            </xsl:if>
-        </xsl:for-each>
+            </xsl:for-each>
         <!--
             local.sponsor carries the same grants in structured form, including the ones that
-            never got an info: URI.  Emitted only when the project code is not already above.
+            never got an info: URI.  Emitted only when the grant is not already above.
         -->
         <xsl:for-each select="doc:metadata/doc:element[@name='local']/doc:element[@name='sponsor']/doc:element/doc:field[@name='value']">
             <!--
@@ -1677,8 +1702,7 @@
             <xsl:variable name="funderName" select="normalize-space($sp[3])"/>
             <xsl:variable name="project" select="normalize-space($sp[4])"/>
             <xsl:if test="concat($code, $funderName, $project) != ''
-                      and not($code != '' and (some $g in $uriGrantCodes satisfies
-                              (string-length($g) &gt;= 4 and (contains($code, $g) or contains($g, $code)))))">
+                      and not(some $g in $uriGrants satisfies cw:sameGrant($sp, tokenize(normalize-space($g), '/')))">
                 <ccmm:funding_reference>
                     <xsl:if test="$code != ''">
                         <ccmm:local_identifier><xsl:value-of select="$code"/></ccmm:local_identifier>
@@ -1708,12 +1732,26 @@
         <!-- the URLs the record's distributions are reached at -->
         <xsl:param name="distributionIris" as="xs:string*" select="()"/>
         <xsl:variable name="deduped">
-        <!-- every dc.relation qualifier that names another resource -->
-        <xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='relation']/doc:element[@name = ('uri', 'ispartof', 'haspart', 'replaces', 'isreplacedby', 'isreferencedby', 'references', 'isbasedon', 'isversionof', 'hasversion', 'requires', 'isrequiredby', 'isformatof', 'hasformat')]/doc:element/doc:field[@name='value']">
+        <!-- Visit stated relations in record order, splitting publication lines at their source field. -->
+        <xsl:variable name="dc" select="doc:metadata/doc:element[@name='dc']"/>
+        <xsl:for-each select="$dc/doc:element[@name='relation']/doc:element[@name = ('uri', 'ispartof',
+                                  'haspart', 'replaces', 'isreplacedby', 'isreferencedby', 'references',
+                                  'isbasedon', 'isversionof', 'hasversion', 'requires', 'isrequiredby',
+                                  'isformatof', 'hasformat')]/doc:element/doc:field[@name='value']
+                              | $dc/doc:element[@name='identifier']/doc:element[@name='citation']
+                                   /doc:element/doc:field[@name='value']
+                              | $amValues">
             <xsl:variable name="rel" select="../../@name"/>
-            <xsl:call-template name="EmitRelatedResource">
-                <xsl:with-param name="relType" select="$rel"/>
-            </xsl:call-template>
+            <xsl:choose>
+                <xsl:when test="$rel = 'metadata'">
+                    <xsl:call-template name="MigratedPublications"/>
+                </xsl:when>
+                <xsl:otherwise>
+                    <xsl:call-template name="EmitRelatedResource">
+                        <xsl:with-param name="relType" select="if ($rel = 'citation') then 'isreferencedby' else $rel"/>
+                    </xsl:call-template>
+                </xsl:otherwise>
+            </xsl:choose>
         </xsl:for-each>
         <!-- dc.source.uri is the resource's own project or landing page -->
         <xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='source']/doc:element[@name='uri']/doc:element/doc:field[@name='value']">
@@ -1728,29 +1766,6 @@
                 <xsl:with-param name="relType" select="'references'"/>
                 <xsl:with-param name="assumed" select="true()"/>
             </xsl:call-template>
-        </xsl:for-each>
-        <!-- dc.identifier.citation cites the paper that describes the dataset -->
-        <xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='identifier']/doc:element[@name='citation']/doc:element/doc:field[@name='value']">
-            <xsl:call-template name="EmitRelatedResource">
-                <xsl:with-param name="relType" select="'isreferencedby'"/>
-            </xsl:call-template>
-        </xsl:for-each>
-        <!-- publications describing the resource, from the migrated catalogue -->
-        <xsl:for-each select="$amPublications[. != '']">
-            <ccmm:related_resource>
-                <xsl:choose>
-                    <!-- the whole line has to be one URL; a URL followed by prose is a title -->
-                    <xsl:when test="matches(., '^https?://\S+$')">
-                        <ccmm:iri><xsl:value-of select="cw:iri(.)"/></ccmm:iri>
-                        <ccmm:resource_url><xsl:value-of select="cw:iri(.)"/></ccmm:resource_url>
-                    </xsl:when>
-                    <xsl:otherwise><ccmm:title><xsl:value-of select="."/></ccmm:title></xsl:otherwise>
-                </xsl:choose>
-                <ccmm:resource_relation_type>
-                    <ccmm:iri>https://vocabs.ccmm.cz/registry/codelist/RelationType/IsReferencedBy</ccmm:iri>
-                    <ccmm:label xml:lang="en">is referenced by</ccmm:label>
-                </ccmm:resource_relation_type>
-            </ccmm:related_resource>
         </xsl:for-each>
         <!-- the DSpace collection this item belongs to -->
         <xsl:for-each select="doc:metadata/doc:element[@name='others']/doc:field[@name='owningCollection']">
@@ -1770,7 +1785,7 @@
             relation, an untyped one to an assumed one.  Every relation the record states is
             published, also two different ones to one resource - choosing between them would be
             correcting the record.  The same relation stated twice (dc.relation and the migrated
-            catalogue's publications) is one element, the first.  Resources known only by a title
+            catalogue's publications) is one element, with an identifier if available.  Resources known only by a title
             have no identity to compare and all stay.  A URL that is already one of the record's
             distributions (a featured service also given as the demo, a web service also given as
             the source) is not repeated as a related resource: CCMM says distributions SHALL NOT be
@@ -1787,7 +1802,7 @@
                 <xsl:for-each-group select="current-group()[cw:relationRank(.) = $best]"
                                     group-by="string(ccmm:resource_relation_type/ccmm:iri)">
                     <xsl:variable name="nth" select="position()"/>
-                    <xsl:for-each select="current-group()[1]">
+                    <xsl:for-each select="(current-group()[ccmm:identifier], current-group())[1]">
                         <!-- without the cw:assumed mark and its namespace, on every level -->
                         <xsl:copy copy-namespaces="no">
                             <xsl:copy-of select="node()[not($nth &gt; 1 and self::ccmm:iri)]" copy-namespaces="no"/>
@@ -1799,6 +1814,29 @@
         <xsl:call-template name="CopyDistinct">
             <xsl:with-param name="nodes" select="$perIri"/>
         </xsl:call-template>
+    </xsl:template>
+
+    <!-- publications describing the resource, from the migrated catalogue -->
+    <xsl:template name="MigratedPublications">
+        <xsl:variable name="amPublications"
+            select="for $l in tokenize(., '&#10;')[contains(., 'field_publications):')]
+                    return normalize-space(substring-after($l, ':'))"/>
+        <xsl:for-each select="$amPublications[. != '']">
+            <ccmm:related_resource>
+                <xsl:choose>
+                    <!-- the whole line has to be one URL; a URL followed by prose is a title -->
+                    <xsl:when test="matches(., '^https?://\S+$')">
+                        <ccmm:iri><xsl:value-of select="cw:iri(.)"/></ccmm:iri>
+                        <ccmm:resource_url><xsl:value-of select="cw:iri(.)"/></ccmm:resource_url>
+                    </xsl:when>
+                    <xsl:otherwise><ccmm:title><xsl:value-of select="."/></ccmm:title></xsl:otherwise>
+                </xsl:choose>
+                <ccmm:resource_relation_type>
+                    <ccmm:iri>https://vocabs.ccmm.cz/registry/codelist/RelationType/IsReferencedBy</ccmm:iri>
+                    <ccmm:label xml:lang="en">is referenced by</ccmm:label>
+                </ccmm:resource_relation_type>
+            </ccmm:related_resource>
+        </xsl:for-each>
     </xsl:template>
 
     <!--
@@ -1902,6 +1940,10 @@
     <!-- ============================================================ -->
     <!-- distribution (optional, unbounded)                            -->
     <!-- ============================================================ -->
+    <xsl:key name="originalByName"
+        match="doc:metadata/doc:element[@name='bundles']/doc:element[@name='bundle'][doc:field[@name='name']='ORIGINAL']
+               /doc:element[@name='bitstreams']/doc:element[@name='bitstream']"
+        use="doc:field[@name='name'][1]"/>
     <!--
         What a harvester can actually fetch.  Every bitstream of the ORIGINAL bundle becomes a
         downloadable file; XOAI supplies all four things the schema demands of one - a title, an
@@ -1918,7 +1960,6 @@
             <xsl:variable name="url" select="normalize-space((doc:field[@name='url'])[1])"/>
             <xsl:variable name="size" select="normalize-space((doc:field[@name='size'])[1])"/>
             <xsl:variable name="fmt" select="normalize-space(tokenize(normalize-space((doc:field[@name='format'])[1]), ';')[1])"/>
-            <xsl:variable name="nm" select="normalize-space((doc:field[@name='name'], doc:field[@name='originalName'])[normalize-space(.) != ''][1])"/>
             <xsl:variable name="uuid" select="normalize-space((doc:field[@name='id'])[1])"/>
             <!--
                 The by-handle endpoint matches on the bitstream's own name, so the name field is
@@ -1926,12 +1967,12 @@
                 no handle or no name there is nothing to address the file by, and the url XOAI
                 supplied is kept instead.
             -->
-            <xsl:variable name="fileName" select="normalize-space((doc:field[@name='name'])[1])"/>
+            <xsl:variable name="fileName" select="string(doc:field[@name='name'][1][normalize-space(.) != ''])"/>
+            <xsl:variable name="nm" select="if ($fileName != '') then $fileName
+                else normalize-space(doc:field[@name='originalName'][normalize-space(.) != ''][1])"/>
             <!-- two files of the item with one name: the name cannot tell them apart, the uuid can.
                  The by-handle endpoint looks a name up in every ORIGINAL bundle, so count there. -->
-            <xsl:variable name="nameShared"
-                select="$fileName != '' and count(ancestor::doc:element[@name='bundles']/doc:element[@name='bundle'][doc:field[@name='name'] = 'ORIGINAL']
-                        /doc:element[@name='bitstreams']/doc:element[@name='bitstream'][normalize-space((doc:field[@name='name'])[1]) = $fileName]) gt 1"/>
+            <xsl:variable name="nameShared" select="$fileName != '' and exists(key('originalByName', $fileName)[2])"/>
             <xsl:variable name="downloadUrl"
                 select="cw:iri(if ($nameShared and $downloadBase != '' and $uuid != '')
                                then concat(replace($downloadBase, 'handle/$', ''), encode-for-uri($uuid), '/content')
@@ -2173,7 +2214,7 @@
         <xsl:variable name="isHandle" select="contains($raw, 'hdl.handle.net') or contains($raw, '/handle/')"/>
         <xsl:variable name="isDoi"
             select="not($isHandle) and (matches($raw, '^https?://(dx\.)?doi\.org/')
-                                        or starts-with($raw, 'doi:') or starts-with($raw, '10.'))"/>
+                                        or starts-with($raw, 'doi:') or matches($raw, $BARE_DOI_PATTERN))"/>
         <xsl:variable name="notation">
             <xsl:choose>
                 <xsl:when test="$isHandle"><xsl:value-of select="replace($raw, '^.*?(hdl\.handle\.net/|/handle/)', '')"/></xsl:when>
@@ -2216,7 +2257,9 @@
                 <ccmm:iri>https://www.isbn-international.org/</ccmm:iri>
                 <ccmm:label xml:lang="en">ISBN</ccmm:label>
             </xsl:when>
-            <xsl:when test="contains(., 'doi.org/') or starts-with(normalize-space(.), 'doi:') or starts-with(normalize-space(.), '10.')">
+            <xsl:when test="(contains(., 'doi.org/') and not(starts-with(normalize-space(.), '10.')))
+                            or starts-with(normalize-space(.), 'doi:')
+                            or matches(normalize-space(.), $BARE_DOI_PATTERN)">
                 <ccmm:iri>https://doi.org/</ccmm:iri>
                 <ccmm:label xml:lang="en">DOI</ccmm:label>
             </xsl:when>

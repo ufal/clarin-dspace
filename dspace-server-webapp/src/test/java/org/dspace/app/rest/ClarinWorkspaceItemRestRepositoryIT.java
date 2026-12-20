@@ -21,6 +21,7 @@ import static org.hamcrest.Matchers.is;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -47,15 +48,19 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import jakarta.ws.rs.core.MediaType;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.SystemUtils;
+import org.dspace.app.rest.model.ErrorRest;
 import org.dspace.app.rest.model.patch.AddOperation;
 import org.dspace.app.rest.model.patch.Operation;
 import org.dspace.app.rest.model.patch.ReplaceOperation;
+import org.dspace.app.rest.repository.WorkspaceItemRestRepository;
+import org.dspace.app.rest.submit.SubmissionService;
 import org.dspace.app.rest.submit.step.validation.MetadataValidation;
 import org.dspace.app.rest.test.AbstractControllerIntegrationTest;
 import org.dspace.app.util.DCInput;
@@ -91,7 +96,10 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.util.AopTestUtils;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.web.multipart.MultipartFile;
 
 /**
  * Added CLARIN/DSpace modifications for WorkspaceItemRestRepositoryIT class.
@@ -123,6 +131,8 @@ public class ClarinWorkspaceItemRestRepositoryIT extends AbstractControllerInteg
     private InstallItemService installItemService;
     @Autowired
     private ItemService itemService;
+    @Autowired
+    private WorkspaceItemRestRepository workspaceItemRestRepository;
 
     @Test
     public void uploadFileBiggerThanUploadFileSizeLimit() throws Exception {
@@ -291,6 +301,36 @@ public class ClarinWorkspaceItemRestRepositoryIT extends AbstractControllerInteg
             // whether it is already waiting or gets to the pipe later.
             try (RandomAccessFile release = new RandomAccessFile(pipe, "rw")) {
                 writer.join(10000);
+            }
+        }
+    }
+
+    @Test
+    public void uploadFileFromServerClosesTheFileWhenTheUploadFails() throws Exception {
+        File file = tempFolder.newFile("data.txt");
+        FileUtils.writeStringToFile(file, "data", StandardCharsets.UTF_8);
+        WorkspaceItem wItem = createWorkspaceItemWithServerFile(file);
+        WorkspaceItemRestRepository target = AopTestUtils.getTargetObject(workspaceItemRestRepository);
+        SubmissionService original = (SubmissionService) ReflectionTestUtils.getField(target, "submissionService");
+        SubmissionService failingUpload = spy(original);
+        AtomicReference<InputStream> uploadedStream = new AtomicReference<>();
+        doAnswer(invocation -> {
+            MultipartFile multipartFile = invocation.getArgument(4);
+            uploadedStream.set(multipartFile.getInputStream());
+            ErrorRest error = new ErrorRest();
+            error.setMessage("Upload failed");
+            return List.of(error);
+        }).when(failingUpload).uploadFileToInprogressSubmission(any(), any(), any(), any(), any());
+
+        ReflectionTestUtils.setField(target, "submissionService", failingUpload);
+        try {
+            patchTitleAsAdmin(wItem).andExpect(status().isBadRequest());
+            Assert.assertNotNull(uploadedStream.get());
+            Assert.assertThrows(IOException.class, () -> uploadedStream.get().read());
+        } finally {
+            ReflectionTestUtils.setField(target, "submissionService", original);
+            if (uploadedStream.get() != null) {
+                uploadedStream.get().close();
             }
         }
     }

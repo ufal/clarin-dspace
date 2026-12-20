@@ -10,6 +10,8 @@ package org.dspace.process;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -21,12 +23,15 @@ import java.util.Set;
 import java.util.UUID;
 
 import org.dspace.AbstractIntegrationTestWithDatabase;
+import org.dspace.authorize.AuthorizeException;
 import org.dspace.authorize.factory.AuthorizeServiceFactory;
+import org.dspace.builder.EPersonBuilder;
 import org.dspace.builder.GroupBuilder;
 import org.dspace.builder.ProcessBuilder;
 import org.dspace.content.Bitstream;
 import org.dspace.content.ProcessStatus;
 import org.dspace.core.Constants;
+import org.dspace.eperson.EPerson;
 import org.dspace.eperson.Group;
 import org.dspace.eperson.factory.EPersonServiceFactory;
 import org.dspace.eperson.service.GroupService;
@@ -44,6 +49,32 @@ public class ProcessIT extends AbstractIntegrationTestWithDatabase {
 
     protected ProcessService processService = ScriptServiceFactory.getInstance().getProcessService();
     protected GroupService groupService = EPersonServiceFactory.getInstance().getGroupService();
+
+    @Test
+    public void lifecycleMethodsDeniedLeaveProcessUnchanged() throws Exception {
+        EPerson originalUser = context.getCurrentUser();
+        try {
+            context.setCurrentUser(admin);
+            Process process = ProcessBuilder.createProcess(context, admin, "mock-script", new LinkedList<>()).build();
+            EPerson other = EPersonBuilder.createEPerson(context).withEmail("other@example.org").build();
+            context.setCurrentUser(other);
+
+            assertThrows(AuthorizeException.class, () -> processService.start(context, process));
+            assertStillScheduled(process);
+            assertThrows(AuthorizeException.class, () -> processService.fail(context, process));
+            assertStillScheduled(process);
+            assertThrows(AuthorizeException.class, () -> processService.complete(context, process));
+            assertStillScheduled(process);
+        } finally {
+            context.setCurrentUser(originalUser);
+        }
+    }
+
+    private void assertStillScheduled(Process process) {
+        assertEquals(ProcessStatus.SCHEDULED, process.getProcessStatus());
+        assertNull(process.getStartTime());
+        assertNull(process.getFinishedTime());
+    }
 
     @Test
     public void checkProcessGroupsTest() throws Exception {

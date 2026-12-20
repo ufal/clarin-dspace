@@ -12,6 +12,7 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -343,9 +344,17 @@ public class XMLUtils {
 
             String scheme = fileUri.getScheme();
 
-            // If our URI has a null scheme, that means it's a relative URI or missing its scheme (e.g. /tmp/path)
-            // Because we only accept file URIs, we'll attempt to recreate it as a file URI.
+            Path literalPath = null;
             if (scheme == null) {
+                try {
+                    literalPath = Paths.get(systemId);
+                } catch (InvalidPathException e) {
+                    // A URI path such as /C:/schemas/example.dtd is not a native Windows path.
+                }
+            }
+
+            // Without a scheme, use rooted native paths literally (no %/# decoding) and resolve others as file: URIs.
+            if (scheme == null && (literalPath == null || literalPath.getRoot() == null)) {
                 try {
                     fileUri = new URI("file", fileUri.getSchemeSpecificPart(), fileUri.getFragment());
                     scheme = fileUri.getScheme();
@@ -355,14 +364,14 @@ public class XMLUtils {
             }
 
             // Only allow for "file" scheme
-            if (!"file".equalsIgnoreCase(scheme)) {
+            if (scheme != null && !"file".equalsIgnoreCase(scheme)) {
                 throw new SAXException("External resources not allowed: " + systemId +
                         ". Only local file paths are permitted.");
             }
 
             Path resolvedPath;
             try {
-                resolvedPath = Paths.get(fileUri).toAbsolutePath().normalize();
+                resolvedPath = (scheme == null ? literalPath : Paths.get(fileUri)).toAbsolutePath().normalize();
             } catch (Exception e) {
                 throw new SAXException("Invalid path: " + systemId, e);
             }

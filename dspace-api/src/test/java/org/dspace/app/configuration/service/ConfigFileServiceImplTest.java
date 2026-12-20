@@ -49,6 +49,8 @@ import org.mockito.junit.MockitoJUnitRunner;
 @RunWith(MockitoJUnitRunner.class)
 public class ConfigFileServiceImplTest {
 
+    private static final String FIXED_TIMESTAMP = "1700000000000";
+
     @Rule
     public TemporaryFolder tempFolder = new TemporaryFolder();
 
@@ -57,6 +59,14 @@ public class ConfigFileServiceImplTest {
 
     @InjectMocks
     private ConfigFileServiceImpl configFileService;
+
+    @InjectMocks
+    private ConfigFileServiceImpl fixedTimestampService = new ConfigFileServiceImpl() {
+        @Override
+        protected String backupTimestamp() {
+            return FIXED_TIMESTAMP;
+        }
+    };
 
     private Path testConfigDir;
     private Path testConfigFile;
@@ -218,6 +228,37 @@ public class ConfigFileServiceImplTest {
 
         String backupContent = Files.readString(backupPath);
         assertEquals("Backup content should match original", testContent, backupContent);
+    }
+
+    @Test
+    public void testCreateBackup_SameNameInDifferentFoldersKeepsSeparateBackups() throws IOException {
+        Path backupDir = configFileService.getBackupDirectory();
+        Path fileA = Files.createDirectories(testConfigDir.resolve("a")).resolve("settings.cfg");
+        Path fileB = Files.createDirectories(testConfigDir.resolve("b")).resolve("settings.cfg");
+        Files.writeString(fileA, "folder=a");
+        Files.writeString(fileB, "folder=b");
+
+        Path backupA = configFileService.createBackup(fileA);
+        Path backupB = configFileService.createBackup(fileB);
+
+        assertEquals(backupDir.resolve("a"), backupA.getParent());
+        assertEquals(backupDir.resolve("b"), backupB.getParent());
+        assertEquals("folder=a", Files.readString(backupA));
+        assertEquals("folder=b", Files.readString(backupB));
+    }
+
+    @Test
+    public void testCreateBackup_ExistingBackupIsNotOverwritten() throws IOException {
+        Path backupDir = Files.createDirectories(fixedTimestampService.getBackupDirectory());
+        String backupName = testFileName + ".backup." + FIXED_TIMESTAMP;
+        Path existingBackup = backupDir.resolve(backupName);
+        Files.writeString(existingBackup, "previous content");
+
+        Path newBackup = fixedTimestampService.createBackup(testConfigFile);
+
+        assertEquals("previous content", Files.readString(existingBackup));
+        assertEquals(backupDir.resolve(backupName + "-1"), newBackup);
+        assertEquals(testContent, Files.readString(newBackup));
     }
 
     @Test

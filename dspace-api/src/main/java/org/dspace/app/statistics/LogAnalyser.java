@@ -16,7 +16,6 @@ import java.io.IOException;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
@@ -1094,7 +1093,7 @@ public class LogAnalyser {
         if (startOfDay) {
             return date.atStartOfDay(ZoneId.systemDefault()).toInstant();
         } else {
-            return date.atTime(LocalTime.MAX).atZone(ZoneId.systemDefault()).toInstant();
+            return date.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().minusNanos(1);
         }
     }
 

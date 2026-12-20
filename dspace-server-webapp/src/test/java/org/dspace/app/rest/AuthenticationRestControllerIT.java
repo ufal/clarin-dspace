@@ -8,6 +8,7 @@
 package org.dspace.app.rest;
 
 import static java.lang.Thread.sleep;
+import static org.assertj.core.api.Assertions.assertThatNoException;
 import static org.dspace.app.rest.matcher.GroupMatcher.matchGroupWithName;
 import static org.dspace.app.rest.utils.RegexUtils.REGEX_UUID;
 import static org.hamcrest.Matchers.containsString;
@@ -375,6 +376,33 @@ public class AuthenticationRestControllerIT extends AbstractControllerIntegratio
                     "/repository/server/api/authn");
             assertShibAuthCookiePath("https://dspace.example.com/caf%C3%A9/server", "/server",
                     "/caf%C3%A9/server/api/authn");
+        } finally {
+            configurationService.setProperty("dspace.server.url", serverUrl);
+        }
+    }
+
+    @Test
+    public void testShibAuthCookiePathEncodesLiteralUnicode() throws Exception {
+        setAuthenticationMethodSequence(SHIB_ONLY);
+        String serverUrl = configurationService.getProperty("dspace.server.url");
+        try {
+            assertThatNoException().isThrownBy(() -> assertShibAuthCookiePath(
+                    "https://dspace.example.com/café/server", "/server", "/caf%C3%A9/server/api/authn"));
+            assertThatNoException().isThrownBy(() -> assertShibAuthCookiePath(
+                    "https://dspace.example.com/cafe\u0301/server", "/server", "/cafe%CC%81/server/api/authn"));
+        } finally {
+            configurationService.setProperty("dspace.server.url", serverUrl);
+        }
+    }
+
+    @Test
+    public void testShibAuthCookiePathResolvesDotSegments() throws Exception {
+        setAuthenticationMethodSequence(SHIB_ONLY);
+        String serverUrl = configurationService.getProperty("dspace.server.url");
+        try {
+            assertShibAuthCookiePath("https://dspace.example.com/proxy//server", "/server",
+                    "/proxy//server/api/authn");
+            assertShibAuthCookiePath("https://dspace.example.com/legacy/../server", "/server", "/server/api/authn");
         } finally {
             configurationService.setProperty("dspace.server.url", serverUrl);
         }

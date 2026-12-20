@@ -189,10 +189,17 @@ public class FileDownloader extends DSpaceRunnable<FileDownloaderConfiguration> 
         ConfigurationService configurationService = DSpaceServicesFactory.getInstance().getConfigurationService();
         // without timeouts a server that accepts the connection and never answers holds a script thread forever
         int connectTimeout = configurationService.getIntProperty(CONNECT_TIMEOUT, DEFAULT_CONNECT_TIMEOUT_MS);
+        if (connectTimeout <= 0) {
+            throw new IllegalArgumentException(CONNECT_TIMEOUT + " must be positive, got " + connectTimeout);
+        }
+        int readTimeout = configurationService.getIntProperty(READ_TIMEOUT, DEFAULT_READ_TIMEOUT_MS);
+        if (readTimeout <= 0) {
+            throw new IllegalArgumentException(READ_TIMEOUT + " must be positive, got " + readTimeout);
+        }
         RequestConfig timeouts = RequestConfig.custom()
                 .setConnectTimeout(connectTimeout)
                 .setConnectionRequestTimeout(connectTimeout)
-                .setSocketTimeout(configurationService.getIntProperty(READ_TIMEOUT, DEFAULT_READ_TIMEOUT_MS))
+                .setSocketTimeout(readTimeout)
                 .build();
         // no proxy: a proxy resolves the host itself, so the address check would not apply
         try (CloseableHttpClient client = buildClient(DSpaceHttpClientFactory.getInstance().builder(false)

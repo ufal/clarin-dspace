@@ -10,11 +10,14 @@ package org.dspace.app.rest;
 import static org.hamcrest.CoreMatchers.containsString;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.is;
+import static org.junit.Assert.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 
 import org.dspace.app.rest.matcher.RelationshipTypeMatcher;
@@ -91,6 +94,17 @@ public class InitializeEntitiesIT extends AbstractControllerIntegrationTest {
         context.restoreAuthSystemState();
 
         super.destroy();
+    }
+
+    @Test
+    public void invalidFileFailsTheScript() throws Exception {
+        Path file = Files.createTempFile("relationship-types", ".xml");
+        try {
+            Files.writeString(file, "<relationships>");
+            assertEquals(1, runDSpaceScript("initialize-entities", "-f", file.toString()));
+        } finally {
+            Files.deleteIfExists(file);
+        }
     }
 
     /**

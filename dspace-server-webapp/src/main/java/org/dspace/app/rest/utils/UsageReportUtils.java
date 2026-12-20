@@ -11,7 +11,10 @@ import java.io.IOException;
 import java.sql.SQLException;
 import java.text.ParseException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.solr.client.solrj.SolrServerException;
@@ -268,6 +271,7 @@ public class UsageReportUtils {
             Dataset dataset = this.getDSOStatsDataset(context, dso, 1, Constants.BITSTREAM);
 
             UsageReportRest usageReportRest = new UsageReportRest();
+            Map<UUID, UsageReportPointDsoTotalVisitsRest> points = new HashMap<>();
             for (int i = 0; i < dataset.getColLabels().size(); i++) {
                 String bitstreamId = dataset.getColLabelsAttrs().get(i).get("id");
                 // Only expose bitstreams the current user is allowed to read; resolve in a
@@ -279,15 +283,27 @@ public class UsageReportUtils {
                     continue;
                 }
 
+                int views = Integer.parseInt(dataset.getMatrix()[0][i]);
+                UsageReportPointDsoTotalVisitsRest existing = points.get(bitstream.getID());
+                if (existing != null) {
+                    existing.getValues().merge("views", views, Integer::sum);
+                    if (existing.getId().equalsIgnoreCase(bitstreamId)) {
+                        existing.setLabel(dataset.getColLabels().get(i));
+                    }
+                    continue;
+                }
                 UsageReportPointDsoTotalVisitsRest totalDownloadsPoint = new UsageReportPointDsoTotalVisitsRest();
                 totalDownloadsPoint.setType("bitstream");
 
                 totalDownloadsPoint.setId(bitstream.getID().toString());
                 totalDownloadsPoint.setLabel(dataset.getColLabels().get(i));
 
-                totalDownloadsPoint.addValue("views", Integer.valueOf(dataset.getMatrix()[0][i]));
+                totalDownloadsPoint.addValue("views", views);
+                points.put(bitstream.getID(), totalDownloadsPoint);
                 usageReportRest.addPoint(totalDownloadsPoint);
             }
+            usageReportRest.getPoints().sort((a, b) -> Integer.compare(
+                b.getValues().get("views"), a.getValues().get("views")));
             return usageReportRest;
         }
         throw new IllegalArgumentException("TotalDownloads report only available for items and bitstreams");

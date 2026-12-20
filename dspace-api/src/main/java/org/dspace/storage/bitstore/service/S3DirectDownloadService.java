@@ -32,4 +32,18 @@ public interface S3DirectDownloadService {
      */
     String generatePresignedUrl(String bucket, String key, int expirationSeconds, String bitstreamName,
                                 String contentDisposition);
+
+    /**
+     * Generate a presigned URL with the supplied Content-Disposition and Content-Type.
+     *
+     * @param bucket             the S3 bucket name
+     * @param key                the bitstream path in the S3 bucket
+     * @param expirationSeconds  the number of seconds until the URL expires, 1 second to 7 days
+     * @param bitstreamName      the name of the bitstream, used when no disposition is given
+     * @param contentDisposition the Content-Disposition to serve, or null for {@code attachment}
+     * @param contentType        the MIME type to serve, or blank to keep the stored type
+     * @return the presigned URL
+     */
+    String generatePresignedUrl(String bucket, String key, int expirationSeconds, String bitstreamName,
+                                String contentDisposition, String contentType);
 }

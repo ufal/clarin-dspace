@@ -7,17 +7,19 @@
  */
 package org.dspace.app.itemexport;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
-import java.io.File;
+import java.io.ByteArrayInputStream;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.stream.Collectors;
+import java.util.List;
 
 import org.apache.commons.codec.CharEncoding;
 import org.apache.commons.io.IOUtils;
@@ -75,11 +77,8 @@ public class ItemExportCLIIT extends AbstractIntegrationTestWithDatabase {
         context.restoreAuthSystemState();
 
         tempDir = Files.createTempDirectory("safExportTest");
-        File file = new File(configurationService.getProperty("org.dspace.app.itemexport.work.dir"));
-        if (!file.exists()) {
-            Files.createDirectory(Path.of(file.getAbsolutePath()));
-        }
-        workDir = Path.of(file.getAbsolutePath());
+        workDir = Files.createTempDirectory("safExportWork");
+        configurationService.setProperty("org.dspace.app.itemexport.work.dir", workDir.toString());
 
         configurationService.setProperty("org.dspace.app.itemexport.allowed.dir",
                 new String[] { tempDir.toString(), workDir.toString() });
@@ -89,9 +88,7 @@ public class ItemExportCLIIT extends AbstractIntegrationTestWithDatabase {
     @Override
     public void destroy() throws Exception {
         PathUtils.deleteOnExit(tempDir);
-        for (Path path : Files.list(workDir).collect(Collectors.toList())) {
-            PathUtils.delete(path);
-        }
+        PathUtils.delete(workDir);
         super.destroy();
     }
 
@@ -184,6 +181,34 @@ public class ItemExportCLIIT extends AbstractIntegrationTestWithDatabase {
         perfomExportScript(args);
 
         checkDir();
+    }
+
+    @Test
+    public void exportItemWithBitstreamsNamedLikeControlFiles() throws Exception {
+        byte[] collectionsBytes = "collections bitstream".getBytes(StandardCharsets.UTF_8);
+        byte[] handleBytes = "handle bitstream".getBytes(StandardCharsets.UTF_8);
+        Item item;
+        context.turnOffAuthorisationSystem();
+        try {
+            item = ItemBuilder.createItem(context, collection).withTitle(title).build();
+            BitstreamBuilder.createBitstream(context, item, new ByteArrayInputStream(collectionsBytes))
+                    .withName("collections").withMimeType("text/plain").build();
+            BitstreamBuilder.createBitstream(context, item, new ByteArrayInputStream(handleBytes))
+                    .withName("handle").withMimeType("text/plain").build();
+        } finally {
+            context.restoreAuthSystemState();
+        }
+
+        perfomExportScript(new String[] { "export", "-t", "ITEM", "-i", item.getHandle(),
+                "-d", tempDir.toString(), "-n", "1" });
+        Path itemDir = tempDir.resolve("1");
+        assertEquals(List.of(collection.getHandle()), Files.readAllLines(itemDir.resolve("collections")));
+        assertEquals(List.of(item.getHandle()), Files.readAllLines(itemDir.resolve("handle")));
+        assertArrayEquals(collectionsBytes, Files.readAllBytes(itemDir.resolve("1_collections")));
+        assertArrayEquals(handleBytes, Files.readAllBytes(itemDir.resolve("1_handle")));
+        List<String> contents = Files.readAllLines(itemDir.resolve("contents"));
+        assertTrue(contents.stream().anyMatch(line -> line.startsWith("1_collections\t")));
+        assertTrue(contents.stream().anyMatch(line -> line.startsWith("1_handle\t")));
     }
 
     @Test

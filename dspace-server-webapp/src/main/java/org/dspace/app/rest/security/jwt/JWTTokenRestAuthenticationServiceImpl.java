@@ -9,8 +9,10 @@ package org.dspace.app.rest.security.jwt;
 
 import java.io.IOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.text.ParseException;
+import java.util.HexFormat;
 import java.util.Iterator;
 
 import com.nimbusds.jose.JOSEException;
@@ -325,8 +327,27 @@ public class JWTTokenRestAuthenticationServiceImpl implements RestAuthentication
      * @return cookie path
      */
     private String getAuthorizationCookiePath() {
-        String serverPath = URI.create(configurationService.getProperty("dspace.server.url")).getRawPath();
-        return StringUtils.removeEnd(serverPath, "/") + "/api/authn";
+        URI serverUrl = URI.create(configurationService.getProperty("dspace.server.url"));
+        String serverPath = encodeNonAsciiPath(serverUrl.getRawPath());
+        String path = StringUtils.removeEnd(serverPath, "/") + "/api/authn";
+        // URI.normalize() would collapse repeated slashes in the public path.
+        return org.springframework.util.StringUtils.cleanPath(path).replaceFirst("^/(?:\\.\\./)++", "/");
+    }
+
+    private static String encodeNonAsciiPath(String rawPath) {
+        if (StringUtils.isEmpty(rawPath)) {
+            return rawPath;
+        }
+        HexFormat hex = HexFormat.of().withUpperCase();
+        StringBuilder encoded = new StringBuilder(rawPath.length());
+        for (byte b : rawPath.getBytes(StandardCharsets.UTF_8)) {
+            if (b < 0) {
+                encoded.append('%').append(hex.toHexDigits(b));
+            } else {
+                encoded.append((char) b);
+            }
+        }
+        return encoded.toString();
     }
 
     /**

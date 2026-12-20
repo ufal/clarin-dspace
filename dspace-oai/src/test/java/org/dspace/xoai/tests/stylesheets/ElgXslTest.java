@@ -160,6 +160,16 @@ public class ElgXslTest extends AbstractXSLTest {
     }
 
     @Test
+    public void mixedThousandsSeparatorsAreNotGuessed() throws Exception {
+        String mixed = "2 345,678;hours";
+        String result = apply(XSL).to(withReplaced(CORPUS, SIZE,
+            mixed + "</field><field name=\"value\">500;files"));
+        assertThat(result, is(elg().withXPath("count(//ms:size)", equalTo("1"))));
+        assertThat(result, is(elg().withXPath("//ms:size/ms:amount", equalTo("500"))));
+        assertAmount(mixed, "2048");
+    }
+
+    @Test
     public void amountThatIsNotANumberIsLeftOut() throws Exception {
         String result = apply(XSL).to(withReplaced(CORPUS, SIZE,
             "122.62 KB;entries</field><field name=\"value\">500;files"));
@@ -237,6 +247,7 @@ public class ElgXslTest extends AbstractXSLTest {
         assertLanguageIdsInOrder(result, "und", "und");
         assertThat(result, is(elg().withXPath("(//ms:language)[1]/ms:languageVarietyName", equalTo("Variety A"))));
         assertThat(result, is(elg().withXPath("(//ms:language)[2]/ms:languageVarietyName", equalTo("Variety B"))));
+        assertThat(result, is(elg().withXPath("//ms:lingualityType", equalTo(MS_NS + "bilingual"))));
     }
 
     @Test
@@ -253,6 +264,7 @@ public class ElgXslTest extends AbstractXSLTest {
             + "<element name=\"none\"><field name=\"value\">Variety A</field>"
             + "</element><element name=\"iso\"><element name=\"none\">"));
         assertLanguageIdsInOrder(result, "und");
+        assertThat(result, is(elg().withXPath("//ms:lingualityType", equalTo(MS_NS + "monolingual"))));
     }
 
     /** tok (Toki Pona) entered ISO 639-3 after the ELG vocabulary was frozen. */
@@ -274,6 +286,23 @@ public class ElgXslTest extends AbstractXSLTest {
             equalTo("la"))));
         assertThat(result, is(elg().withXPath("//ms:outputResource/ms:language/ms:languageId",
             equalTo("la"))));
+    }
+
+    @Test
+    public void toolWithOnlyLanguageNamesKeepsItsLanguages() throws Exception {
+        String result = apply(XSL).to(withReplaced(TOOL, TOOL_LANGUAGE, "</element></element>"
+            + "<element name=\"none\"><field name=\"value\">Variety A</field>"
+            + "<field name=\"value\">   </field><field name=\"value\">Variety B</field>"
+            + "</element><element name=\"iso\"><element name=\"none\">"));
+        assertThat(result, is(elg().withXPath("//ms:languageDependent", equalTo("true"))));
+        for (String resource : new String[] {"inputContentResource", "outputResource"}) {
+            String languages = "//ms:" + resource + "/ms:language";
+            assertThat(result, is(elg().withXPath("count(" + languages + ")", equalTo("2"))));
+            for (String name : new String[] {"Variety A", "Variety B"}) {
+                assertThat(result, is(elg().withXPath("count(" + languages
+                    + "[ms:languageId = 'und' and ms:languageVarietyName = '" + name + "'])", equalTo("1"))));
+            }
+        }
     }
 
     /** Language dependent, but no dc.language.iso. */

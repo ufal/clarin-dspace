@@ -293,7 +293,8 @@ public class BitstreamRestController {
             // direct downloads does not silently turn every inline preview into a forced download.
             String contentDisposition = httpHeaders.getFirst(HttpHeaders.CONTENT_DISPOSITION);
             String presignedUrl = s3DirectDownloadService.generatePresignedUrl(
-                    bucket, bitstreamPath, expirationTime, bitName, contentDisposition);
+                    bucket, bitstreamPath, expirationTime, bitName, contentDisposition,
+                    httpHeaders.getFirst(HttpHeaders.CONTENT_TYPE));
 
             if (StringUtils.isBlank(presignedUrl)) {
                 throw new IllegalStateException("Failed to generate presigned URL for bitstream: " + bitInternalId);

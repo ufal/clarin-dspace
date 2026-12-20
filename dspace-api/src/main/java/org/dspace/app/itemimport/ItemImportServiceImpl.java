@@ -2042,7 +2042,8 @@ public class ItemImportServiceImpl implements ItemImportService, InitializingBea
 
         // Create the source directory we will be unzipping into. We must pre-create this directory to validate
         // the final path of each zip entry using SecureFileAccess (see below)
-        if (!sourcedirFile.exists() && !sourcedirFile.mkdirs()) {
+        boolean createdSourceDir = sourcedirFile.mkdirs();
+        if (!createdSourceDir && !sourcedirFile.exists()) {
             logError("Unable to create directory for unzipping: " + sourcedir);
         }
 
@@ -2052,6 +2053,9 @@ public class ItemImportServiceImpl implements ItemImportService, InitializingBea
         ZipEntry entry;
         Enumeration<? extends ZipEntry> entries = zf.entries();
         try {
+            if (!entries.hasMoreElements()) {
+                throw new IOException("Empty zip file '" + zipfile.getAbsolutePath() + "'! Cannot process this file.");
+            }
             while (entries.hasMoreElements()) {
                 entry = entries.nextElement();
                 String entryName = entry.getName();
@@ -2118,7 +2122,7 @@ public class ItemImportServiceImpl implements ItemImportService, InitializingBea
             }
         } catch (Exception e) {
             // If an error occurs in unzipping, cleanup the directory we were unzipping this file into
-            if (sourcedirFile.exists()) {
+            if (createdSourceDir && sourcedirFile.exists()) {
                 FileUtils.deleteDirectory(sourcedirFile);
             }
             // Then throw error upwards

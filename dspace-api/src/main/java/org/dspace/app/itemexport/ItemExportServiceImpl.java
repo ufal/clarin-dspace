@@ -17,6 +17,7 @@ import java.io.OutputStream;
 import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -194,11 +195,11 @@ public class ItemExportServiceImpl implements ItemExportService {
             if (itemDir.mkdir()) {
                 // make it this far, now start exporting
                 writeMetadata(c, myItem, itemDir, migrate);
-                writeBitstreams(c, myItem, itemDir, excludeBitstreams);
                 writeCollections(myItem, itemDir);
                 if (!migrate) {
                     writeHandle(c, myItem, itemDir);
                 }
+                writeBitstreams(c, myItem, itemDir, excludeBitstreams);
             } else {
                 throw new Exception("Error, can't make dir " + itemDir);
             }
@@ -452,7 +453,10 @@ public class ItemExportServiceImpl implements ItemExportService {
                             }
                             isDone = true;
                         } else {
-                            myName = myPrefix + "_" + oldName;
+                            Path name = Path.of(oldName);
+                            Path normalized = name.normalize();
+                            myName = myPrefix + "_" + (name.equals(normalized) ? oldName
+                                : normalized.toString().replace(File.separatorChar, '/'));
                             // keep appending numbers to the filename until unique
                             myPrefix++;
                         }

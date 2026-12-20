@@ -21,13 +21,13 @@ public class FacetYearRange {
     /**
      * Matches a Solr year range such as <code>[2000 TO 2010]</code>.
      * <p>
-     * The bounds are restricted to (optionally negative) integers instead of the <code>.*?</code>
+     * The bounds are restricted to optionally signed integers in Unicode decimal digits instead of the <code>.*?</code>
      * wildcards this pattern used previously. Both bounds are parsed with
      * {@link Integer#parseInt} immediately below, so no other bound was ever usable, and the
      * wildcard form allowed a crafted filter query to drive matching into quadratic time
      * (CodeQL <code>java/polynomial-redos</code>).
      */
-    private static final Pattern PATTERN = Pattern.compile("\\[( *-?\\d+ +TO +-?\\d+ *)\\]");
+    private static final Pattern PATTERN = Pattern.compile("\\[( *[+-]?\\p{Nd}+ +TO +[+-]?\\p{Nd}+ *)\\]");
 
     private final DiscoverySearchFilterFacet facet;
     private String dateFacet;

@@ -14,6 +14,7 @@ import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -646,6 +647,34 @@ public class RequestItemRepositoryIT
         assertThat("decision_date must be within a minute of now",
                    foundRequest.getDecision_date().atZone(ZoneOffset.UTC).toLocalDateTime(),
                    LocalDateTimeMatchers.within(1, ChronoUnit.MINUTES, LocalDateTime.now()));
+    }
+
+    @Test
+    public void approvalWithBitstreamOfAnotherItemIsNotRecorded() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Item otherItem;
+        try {
+            otherItem = ItemBuilder.createItem(context, collection).withTitle("Other item").build();
+        } finally {
+            context.restoreAuthSystemState();
+        }
+        RequestItem request = RequestItemBuilder.createRequestItem(context, otherItem, bitstream)
+                .withAllFiles(false)
+                .build();
+        String content = mapper.writeValueAsString(Map.of(
+                "acceptRequest", true,
+                "subject", "Request accepted",
+                "responseMessage", "Request accepted",
+                "suggestOpenAccess", false));
+
+        getClient().perform(put(URI_ROOT + '/' + request.getToken())
+                .contentType(contentType)
+                .content(content))
+                .andExpect(status().is5xxServerError());
+
+        RequestItem reloaded = context.reloadEntity(request);
+        assertNull(reloaded.getDecision_date());
+        assertFalse(reloaded.isAccept_request());
     }
 
     @Test

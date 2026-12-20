@@ -70,6 +70,20 @@ public class FacetYearRangeTest {
     }
 
     @Test
+    public void resolvesRangeWithPlusSigns() throws Exception {
+        FacetYearRange range = rangeOf(FACET + ".year:[+1990 TO +2020]");
+        assertEquals(1990, range.getOldestYear());
+        assertEquals(2020, range.getNewestYear());
+    }
+
+    @Test
+    public void resolvesRangeWithNonAsciiDigits() throws Exception {
+        FacetYearRange range = rangeOf(FACET + ".year:[\u0661\u0669\u0669\u0660 TO \u0662\u0660\u0662\u0660]");
+        assertEquals(1990, range.getOldestYear());
+        assertEquals(2020, range.getNewestYear());
+    }
+
+    @Test
     public void resolvesSingleYear() throws Exception {
         FacetYearRange range = rangeOf(FACET + ".year:2005 OR " + FACET + ".year:2006");
         assertEquals(2005, range.getOldestYear());

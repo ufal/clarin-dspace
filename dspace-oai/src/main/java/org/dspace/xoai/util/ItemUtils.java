@@ -15,9 +15,12 @@ import java.text.SimpleDateFormat;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
@@ -161,7 +164,9 @@ public class ItemUtils {
         return excluded;
     }
 
-    private static Element createBundlesElement(Context context, Item item, AtomicBoolean restricted)
+    private static Element createBundlesElement(Context context, Item item, AtomicBoolean restricted,
+            Map<UUID, List<ResourcePolicy>> policiesByBitstream,
+            Map<UUID, List<ClarinLicenseResourceMapping>> mappingsByBitstream)
             throws SQLException {
         Element bundles = create("bundles");
 
@@ -246,7 +251,7 @@ public class ItemUtils {
                     bitstream.getField().add(createValue("description", description));
                 }
                 // Add bitstream embargo information (READ policy present, for Anonymous group with a start date)
-                addResourcePolicyInformation(context, bit, bitstream);
+                policiesByBitstream.put(bit.getID(), addResourcePolicyInformation(context, bit, bitstream));
 
                 bitstream.getField().add(createValue("format", bit.getFormat(context).getMIMEType()));
                 bitstream.getField().add(createValue("size", "" + bit.getSizeBytes()));
@@ -259,11 +264,12 @@ public class ItemUtils {
                 bitstream.getField().add(createValue("primary", primary + ""));
                 // Lets a crosswalk leave out files an anonymous visitor cannot see at all (embargoed,
                 // private). Licence-gated files count as readable: the licence is checked at download.
-                bitstream.getField().add(createValue("anonymousRead",
-                        String.valueOf(isReadableByAnonymousNow(context, bit, anonymous))));
+                bitstream.getField().add(createValue("anonymousRead", String.valueOf(
+                        isReadableByAnonymousNow(context, policiesByBitstream.get(bit.getID()), anonymous))));
                 if (!restricted.get()) {
                     List<ClarinLicenseResourceMapping> clarinLicenseResourceMappingList =
                             clarinLicenseResourceMappingService.findByBitstreamUUID(context, bit.getID());
+                    mappingsByBitstream.put(bit.getID(), clarinLicenseResourceMappingList);
                     for (ClarinLicenseResourceMapping clrm : clarinLicenseResourceMappingList) {
                         if (clrm.getLicense().getRequiredInfo() != null
                                 && clrm.getLicense().getRequiredInfo().length() > 0) {
@@ -292,6 +298,12 @@ public class ItemUtils {
      * later and none is closed for good, otherwise {@link #ACCESS_RESTRICTED}
      */
     public static String getAnonymousAccess(Context context, Item item) throws SQLException {
+        return getAnonymousAccess(context, item, Map.of(), Map.of());
+    }
+
+    private static String getAnonymousAccess(Context context, Item item,
+            Map<UUID, List<ResourcePolicy>> policiesByBitstream,
+            Map<UUID, List<ClarinLicenseResourceMapping>> mappingsByBitstream) throws SQLException {
         LocalDate today = LocalDate.now();
         int files = 0;
         int open = 0;
@@ -302,8 +314,11 @@ public class ItemUtils {
                 files++;
                 boolean readNow = false;
                 boolean readLater = false;
-                for (ResourcePolicy policy : authorizeService.getPoliciesActionFilter(context, bitstream,
-                        Constants.READ)) {
+                List<ResourcePolicy> policies = policiesByBitstream.get(bitstream.getID());
+                if (policies == null) {
+                    policies = authorizeService.getPoliciesActionFilter(context, bitstream, Constants.READ);
+                }
+                for (ResourcePolicy policy : policies) {
                     if (!includesAnonymous(context, policy.getGroup(), anonymous)) {
                         continue;
                     }
@@ -313,8 +328,11 @@ public class ItemUtils {
                         readLater = true;
                     }
                 }
-                boolean licenseOk = AuthorizationBitstreamUtils.licenseAllowsAnonymous(
-                        clarinLicenseResourceMappingService.findByBitstreamUUID(context, bitstream.getID()));
+                List<ClarinLicenseResourceMapping> mappings = mappingsByBitstream.get(bitstream.getID());
+                if (mappings == null) {
+                    mappings = clarinLicenseResourceMappingService.findByBitstreamUUID(context, bitstream.getID());
+                }
+                boolean licenseOk = AuthorizationBitstreamUtils.licenseAllowsAnonymous(mappings);
                 if (readNow && licenseOk) {
                     open++;
                 } else if (!readNow && readLater && licenseOk) {
@@ -381,10 +399,11 @@ public class ItemUtils {
      * @param context
      * @param bitstream the bitstream object
      * @param bitstreamEl the bitstream metadata object to add resource policy information to
+     * @return the READ policies used to populate the bitstream metadata
      * @throws SQLException
      */
-    private static void addResourcePolicyInformation(Context context, Bitstream bitstream, Element bitstreamEl)
-            throws SQLException {
+    private static List<ResourcePolicy> addResourcePolicyInformation(Context context, Bitstream bitstream,
+            Element bitstreamEl) throws SQLException {
         // Pre-filter access policies by DSO (bitstream) and Action (READ)
         List<ResourcePolicy> policies = authorizeService.getPoliciesActionFilter(context, bitstream, Constants.READ);
 
@@ -416,6 +435,7 @@ public class ItemUtils {
         }
         // Add list of resource policies to the corresponding Bitstream XML Element
         bitstreamEl.getElement().add(resourcePolicies);
+        return policies;
     }
 
     /**
@@ -424,15 +444,15 @@ public class ItemUtils {
      * The value is computed at OAI indexing time; an embargo that ends later shows up when the item is
      * reindexed.
      *
-     * @param context   DSpace context
-     * @param bitstream the bitstream
-     * @param anonymous the Anonymous group, may be null
+     * @param context      DSpace context
+     * @param readPolicies the READ policies of the bitstream
+     * @param anonymous    the Anonymous group, may be null
      * @return true if anonymous users can read the bitstream now
      * @throws SQLException if the policies cannot be read
      */
-    static boolean isReadableByAnonymousNow(Context context, Bitstream bitstream, Group anonymous)
+    static boolean isReadableByAnonymousNow(Context context, List<ResourcePolicy> readPolicies, Group anonymous)
             throws SQLException {
-        for (ResourcePolicy policy : authorizeService.getPoliciesActionFilter(context, bitstream, Constants.READ)) {
+        for (ResourcePolicy policy : readPolicies) {
             if (includesAnonymous(context, policy.getGroup(), anonymous) && resourcePolicyService.isDateValid(policy)) {
                 return true;
             }
@@ -574,9 +594,11 @@ public class ItemUtils {
 
         //indicate restricted bitstreams -> restricted access
         AtomicBoolean restricted = new AtomicBoolean(false);
+        Map<UUID, List<ResourcePolicy>> policiesByBitstream = new HashMap<>();
+        Map<UUID, List<ClarinLicenseResourceMapping>> mappingsByBitstream = new HashMap<>();
 
         try {
-            Element bundles = createBundlesElement(context, item, restricted);
+            Element bundles = createBundlesElement(context, item, restricted, policiesByBitstream, mappingsByBitstream);
             metadata.getElement().add(bundles);
         } catch (SQLException e) {
             log.warn(e.getMessage(), e);
@@ -594,7 +616,8 @@ public class ItemUtils {
             other.getField().add(createValue("restrictedAccess", "true"));
         }
         try {
-            other.getField().add(createValue("anonymousAccess", getAnonymousAccess(context, item)));
+            other.getField().add(createValue("anonymousAccess",
+                    getAnonymousAccess(context, item, policiesByBitstream, mappingsByBitstream)));
         } catch (SQLException e) {
             log.warn(e.getMessage(), e);
         }

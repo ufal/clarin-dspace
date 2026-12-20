@@ -1015,6 +1015,47 @@ public class StatisticsRestRepositoryIT extends AbstractControllerIntegrationTes
     }
 
     @Test
+    public void TotalDownloadsReport_Item_LegacyAndUuidIdsOfOneBitstreamAreOnePoint() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Bitstream bitstream = context.reloadEntity(bitstreamNotVisited);
+        int legacyId = 12345;
+        Session session = HibernateTestUtil.getHibernateSession(context);
+        session.createNativeQuery("UPDATE bitstream SET bitstream_id = :id WHERE uuid = :uuid")
+            .setParameter("id", legacyId).setParameter("uuid", bitstream.getID()).executeUpdate();
+        session.refresh(bitstream);
+        context.restoreAuthSystemState();
+
+        // Solr returns the other bitstream first (4), then the legacy (3) and UUID (2) facets.
+        // The merged point must lead with 5 views and use the UUID facet's label.
+        String legacy = String.valueOf(legacyId);
+        String mergedId = bitstream.getID().toString();
+        String mergedLabel = bitstream.getName();
+        String otherId = bitstreamVisited.getID().toString();
+        for (String id : List.of(legacy, legacy, legacy, mergedId, mergedId, otherId, otherId, otherId, otherId)) {
+            SolrInputDocument document = new SolrInputDocument();
+            document.addField("id", id);
+            document.addField("type", Constants.BITSTREAM);
+            document.addField("owningItem", itemNotVisitedWithBitstreams.getID().toString());
+            document.addField("time", new Date());
+            document.addField("isBot", false);
+            solrStatisticsCore.getSolr().add(document);
+        }
+        solrStatisticsCore.getSolr().commit();
+
+        configurationService.setProperty("usage-statistics.authorization.admin.usage", false);
+        String reportId = itemNotVisitedWithBitstreams.getID() + "_" + TOTAL_DOWNLOADS_REPORT_ID;
+        getClient().perform(get("/api/statistics/usagereports/" + reportId))
+            .andExpect(status().isOk())
+            .andExpectAll(
+                jsonPath("$.points", Matchers.hasSize(2)),
+                jsonPath("$.points[?(@.id == '" + mergedId + "')].label", Matchers.contains(mergedLabel)),
+                jsonPath("$.points[0].id").value(mergedId),
+                jsonPath("$.points[0].values.views").value(5),
+                jsonPath("$.points[1].id").value(otherId),
+                jsonPath("$.points[1].values.views").value(4));
+    }
+
+    @Test
     public void TotalDownloadsReport_Item_NotVisited() throws Exception {
         // ** WHEN **
         // You don't visit an item's bitstreams

@@ -112,6 +112,13 @@ public class HttpHeadersInitializerTest {
     }
 
     @Test
+    public void ifMatchWithAnUnclosedQuoteAfterOurEtagIsAccepted() throws Exception {
+        request.addHeader("If-Match", QUOTED_CHECKSUM + ", \"unfinished");
+
+        assertTrue(initializer().isValid());
+    }
+
+    @Test
     public void ifMatchOnAWeakEtagIsRejected() throws Exception {
         request.addHeader("If-Match", "W/" + QUOTED_CHECKSUM);
 
@@ -152,6 +159,28 @@ public class HttpHeadersInitializerTest {
     }
 
     @Test
+    public void ifNoneMatchWithOurChecksumInsideAnotherTagServesTheFile() throws Exception {
+        request.addHeader("If-None-Match", "\"prefix," + CHECKSUM + ",suffix\"");
+
+        assertTrue(initializer().isValid());
+    }
+
+    @Test
+    public void ifNoneMatchListWithACommaInsideATagStillMatches() throws Exception {
+        request.addHeader("If-None-Match", "\"a,b\", " + QUOTED_CHECKSUM);
+
+        assertFalse(initializer().isValid());
+        assertEquals(SC_NOT_MODIFIED, response.getStatus());
+    }
+
+    @Test
+    public void ifNoneMatchWithATrailingCommaDoesNotMatchAnEmptyChecksum() throws Exception {
+        request.addHeader("If-None-Match", "\"other\",");
+
+        assertTrue(initializer().withChecksum("").isValid());
+    }
+
+    @Test
     public void ifModifiedSinceAlsoReturnsNotModified() throws Exception {
         request.addHeader("If-Modified-Since", FastHttpDateFormat.formatDate(LAST_MODIFIED));
 
@@ -186,6 +215,14 @@ public class HttpHeadersInitializerTest {
 
         assertFalse(initializer().isValid());
         assertEquals(SC_PRECONDITION_FAILED, response.getStatus());
+    }
+
+    @Test
+    public void ifMatchOnOurEtagIgnoresAnOlderIfUnmodifiedSince() throws Exception {
+        request.addHeader("If-Match", QUOTED_CHECKSUM);
+        request.addHeader("If-Unmodified-Since", FastHttpDateFormat.formatDate(LAST_MODIFIED - 10_000L));
+
+        assertTrue(initializer().isValid());
     }
 
     @Test
@@ -230,6 +267,16 @@ public class HttpHeadersInitializerTest {
     @Test
     public void ifRangeOnAnotherEtagDropsTheRange() throws Exception {
         assertFalse(rangeSurvives(OTHER_QUOTED_CHECKSUM));
+    }
+
+    @Test
+    public void ifRangeWithAWildcardDropsTheRange() throws Exception {
+        assertFalse(rangeSurvives("*"));
+    }
+
+    @Test
+    public void ifRangeWithAListDropsTheRange() throws Exception {
+        assertFalse(rangeSurvives("\"x\", " + QUOTED_CHECKSUM));
     }
 
     @Test

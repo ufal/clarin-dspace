@@ -61,6 +61,13 @@ public class S3DirectDownloadServiceImpl implements S3DirectDownloadService {
     @Override
     public String generatePresignedUrl(String bucket, String key, int expirationSeconds, String bitstreamName,
                                        String contentDisposition) {
+        return generatePresignedUrl(bucket, key, expirationSeconds, bitstreamName, contentDisposition, null);
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public String generatePresignedUrl(String bucket, String key, int expirationSeconds, String bitstreamName,
+                                       String contentDisposition, String contentType) {
         if (StringUtils.isBlank(bucket)) {
             throw new IllegalArgumentException("Cannot presign an S3 URL without a bucket name");
         }
@@ -96,6 +103,7 @@ public class S3DirectDownloadServiceImpl implements S3DirectDownloadService {
                 .bucket(bucket)
                 .key(key)
                 .responseContentDisposition(disposition)
+                .responseContentType(StringUtils.isNotBlank(contentType) ? contentType : null)
                 .build();
         GetObjectPresignRequest presignRequest = GetObjectPresignRequest.builder()
                 .signatureDuration(signatureDuration)

@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -140,6 +141,9 @@ public class ExternalHandleRestRepository {
                 // the 9th delimiter as the destination instead of the validated URL
                 if (countMatches(magicURL, MAGIC_BEAN) != MAGIC_URL_DELIMITERS ||
                         magicURL.length() > MAX_MAGIC_URL_LENGTH ||
+                        Stream.of(handle.title, HandlePlugin.getRepositoryName(), handle.submitdate, handle.reportemail,
+                                handle.datasetName, handle.datasetVersion, handle.query)
+                                .anyMatch(part -> part != null && part.endsWith(removeEnd(MAGIC_BEAN, "@"))) ||
                         (prefix + "/" + subprefix).length() + RANDOM_HANDLE_PART_LENGTH > MAX_HANDLE_LENGTH) {
                     return invalidShortenRequest();
                 }
