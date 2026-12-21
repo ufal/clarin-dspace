@@ -4,10 +4,11 @@ How to run a v9 instance on a server, and how to move a CLARIN-DSpace 7.6.7 inst
 ([step 5](#5-upgrade-from-clarin-dspace-767)).
 
 The v7 guide in the UFAL wiki ([Installation](https://github.com/ufal/clarin-dspace/wiki/NewInstallation))
-does not work for v9. The v9 compose files in `dspace-angular/docker/` use fixed container names and ports, so
-they allow only one instance per host. They ignore `INSTANCE`, `DSPACE_HOST`, `DSPACE_SSL`, `REST_URL`, `UI_URL`,
-`JAVA_OPTS` and `DSPACE_*_IMAGE` from the v7 `.env`, and they do not mount `local.cfg` or `config.prod.yml`.
-This guide keeps those files and adds a small overlay per instance.
+does not work for v9. The v9 files `docker-compose-dist.yml` and `docker-compose-rest.yml` in
+`dspace-angular/docker/` use fixed container names and ports, so they allow only one instance per host. They ignore
+`INSTANCE`, `DSPACE_HOST`, `DSPACE_SSL`, `REST_URL`, `UI_URL`, `JAVA_OPTS` and `DSPACE_*_IMAGE` from the v7 `.env`,
+and they do not mount `local.cfg` or `config.prod.yml`. This guide keeps those files and adds a small overlay per
+instance.
 
 ## Before you start
 
@@ -32,6 +33,7 @@ DSPACE_VER=dtq-dev-93
 
 # Containers get this suffix: dspace5, dspacedb5, dspacesolr5, dspace-angular5
 INSTANCE=5
+# First part of the volume names. Unique per instance.
 COMPOSE_PROJECT_NAME=dspace-5
 INSTANCE_DIR=/opt/dspace-envs/5
 
@@ -40,7 +42,8 @@ DSPACE_FE_PORT=4005
 DSPACE_DOCKER_REST_PORT=8085
 # Bind host ports to this interface. 127.0.0.1 when nginx is on the same machine;
 # set the reachable IP when the proxy is on another host, and add the IPv4 address of that proxy
-# to proxies__P__trusted__P__ipranges below. Without it DSpace ignores its X-Forwarded-* headers and login fails.
+# to proxies__P__trusted__P__ipranges below, for example ${DSPACE_SUBNET}.0,10.0.0.7
+# Without it DSpace ignores its X-Forwarded-* headers and login fails.
 HOST_IP=127.0.0.1
 # Docker network 172.25.0.0/16. Unique per instance.
 DSPACE_SUBNET=172.25
@@ -79,7 +82,7 @@ services:
       dspace__P__server__P__url: ${REST_URL}
       dspace__P__ui__P__url: ${UI_URL}
       proxies__P__trusted__P__ipranges: ${DSPACE_SUBNET}.0
-      # the v9 entrypoint is plain `java -jar`, it ignores JAVA_OPTS
+      # the v9 entrypoint is plain `java -jar`, only the commands in /dspace/bin read JAVA_OPTS
       JAVA_TOOL_OPTIONS: -Xmx4g
     ports: !override
       - published: ${DSPACE_DOCKER_REST_PORT}
@@ -149,7 +152,7 @@ at dataquest, so set at least these per instance.
 
 The environment of the container wins over `local.cfg`. Compose always sets `dspace.name`, `dspace.server.url`,
 `dspace.ui.url`, `proxies.trusted.ipranges`, `matomo.tracker.url` and the S3 settings below, so change these in `.env`
-or in the overlay.
+or in the overlay. It also sets the internal addresses of the database, Solr and the server, leave these as they are.
 
 ```
 # This instance
@@ -172,10 +175,19 @@ lr.pid.community.configurations = community=*, prefix=YOUR_PREFIX, type=local, c
 
 # Matomo is on by default and points at a dummy host. Turn it off or set real values.
 matomo.track.enabled = false
+matomo.enabled = false
 
 # Assetstore on local disk only. clarin-dspace.cfg turns sync on, which assumes an S3 mirror;
 # without one, every new file is recorded as stored twice while only one copy exists.
 sync.storage.service.enabled = false
+```
+
+`matomo.enabled` is for page views and downloads, `matomo.track.enabled` for OAI. To use Matomo, set both to `true`,
+put `matomo.request.siteid`, `matomo.tracker.host.url` and `matomo.auth.token` in `local.cfg`, and the address without
+`matomo.php` in `.env`:
+
+```sh
+matomo__P__tracker__P__url=https://matomo.example.org
 ```
 
 Without a Shibboleth SP in front of this instance, also turn Shibboleth login off (see
@@ -327,15 +339,16 @@ RUN="docker exec dspace5 /dspace/bin/dspace"
 
 ## 5. Upgrade from CLARIN-DSpace 7.6.7
 
-v9 runs as a new instance next to the old one. It has its own project name, so it gets its own volumes. The steps
-below only read the v7 volumes, so the way back stays open. Upgrade an older v7 to 7.6.7 first.
-
-Try it on a copy of the data first. Write down how long each step takes, then you know the length of the downtime.
+v9 runs as a new instance next to the old one, with its own volumes. The steps below only read the v7 volumes, so the
+way back stays open. Upgrade an older v7 to 7.6.7 first.
 
 ### Prepare, v7 still runs
 
-Create the files of step 1. Use an `INSTANCE`, ports and a subnet that v7 does not use. Keep the public URLs. The values
-come from the v7 files:
+Create the files of step 1. Use an `INSTANCE`, a `COMPOSE_PROJECT_NAME`, ports and a subnet that v7 does not use. The
+project name matters most: with the same name v9 would replace the v7 containers and use the v7 volumes.
+`docker compose ls -a` shows the names in use.
+
+The values come from the v7 files:
 
 | v7 | v9 |
 |---|---|
@@ -345,7 +358,11 @@ come from the v7 files:
 | `JAVA_OPTS` | `JAVA_TOOL_OPTIONS` in the overlay |
 | `DSPACE_REST_IMAGE`, `DSPACE_UI_IMAGE`, `DSPACE_SOLR_IMAGE` | `DOCKER_OWNER` and `DSPACE_VER` |
 | `S3_*` | the same names, only `S3_PATH_STYLE_ACCESS` is gone |
-| `docker/local.cfg`, `docker/config.prod.yml` | copy them to `INSTANCE_DIR` and compare them with step 1 |
+| `docker/local.cfg` | copy it to `INSTANCE_DIR` and compare it with step 1. Keep the handle prefixes of v7 |
+| `docker/config.prod.yml` | copy it to `INSTANCE_DIR` and rename the settings below |
+
+In `config.prod.yml` rename `universal` to `ssr` and `defaultLanguage` to `fallbackLanguage`. Remove `matomo`: v9 takes
+its `hostUrl` from `matomo__P__tracker__P__url` in `.env` and its `siteId` from `matomo.request.siteid` in `local.cfg`.
 
 Two handles must not differ only in case, a migration adds a unique index for that. Run this on the v7 database
 first. If it returns rows, remove one handle of each pair, otherwise the migration stops:
@@ -353,6 +370,31 @@ first. If it returns rows, remove one handle of each pair, otherwise the migrati
 ```sql
 SELECT upper(handle), count(*) FROM handle GROUP BY 1 HAVING count(*) > 1;
 ```
+
+The files are copied, so check the free disk space. The copy goes to a Docker volume. To keep the assetstore in a
+folder of the host, add it to `volumes` of the `dspace` service in the overlay:
+
+```yaml
+      - /data/assetstore9:/dspace/assetstore
+```
+
+### Try it first
+
+Do all the steps once as a trial and write down how long they take. The copy stops v7 here too, so start it again when
+the data is copied (`docker start`, see [Go back](#go-back-to-767)). For the trial use another host name in `.env` and
+in nginx. Set `mail.server.disabled = true` in `local.cfg` and leave `lr.pid.service.user` and
+`lr.pid.service.pass` empty, so that the trial sends no mail and registers no handles. With S3, v7 and v9 use the same
+bucket, so give the trial a copy of it.
+
+After the trial remove its containers and volumes, the real upgrade needs empty ones. This is the only time to use
+`-v`. The first command must print the v9 project:
+
+```sh
+$DC config | head -1
+$DC down -v
+```
+
+If the v9 assetstore is in a folder of the host, empty that folder too.
 
 ### Copy the data, downtime starts
 
@@ -362,34 +404,52 @@ through a dump. Run this from the `dspace-angular` folder with `DC` set as in st
 ```sh
 OLD=7                 # INSTANCE of v7
 OLD_PROJECT=dspace-7  # first part of its volume names, see `docker volume ls`
+N=5                   # INSTANCE of v9
 NEW=dspace-5          # COMPOSE_PROJECT_NAME of v9
 IMAGE=docker.io/dataquest/dspace:dtq-dev-93  # the server image from .env
 
-# copy_volume <from> <to> <uid of the owner> [folder]. Stops when the source is empty.
+# copy_volume <from> <to> <uid of the owner> [folder]
 copy_volume() {
-  docker run --rm --user root -v "$1:/from:ro" -v "$2:/to" --entrypoint /bin/bash $IMAGE -c \
-    "[ -n \"\$(ls -A /from/$4)\" ] && mkdir -p /to/$4 && cp -a /from/$4/. /to/$4/ && chown -R $3:$3 /to/$4"
+  docker run --rm --user root -v "$1:/from:ro" -v "$2:/to" --entrypoint /bin/bash $IMAGE -c "
+    [ -n \"\$(ls -A /from/$4)\" ] || { echo '$1 $4 is empty, nothing copied'; exit 1; }
+    mkdir -p /to/$4 && cp -au /from/$4/. /to/$4/ && chown -R $3:$3 /to/$4"
 }
+```
+
+Get the images and create the containers. v7 still runs:
+
+```sh
+$DC pull
+$DC up --no-start --no-build
+```
+
+Now stop v7 and copy its data:
+
+```sh
 (
 set -e
 docker stop dspace-angular$OLD dspace$OLD dspacesolr$OLD
 docker exec dspacedb$OLD pg_dump -U dspace dspace > dump.sql
 
-$DC pull
-$DC up --no-start --no-build
 copy_volume ${OLD_PROJECT}_assetstore ${NEW}_assetstore 1100
 copy_volume ${OLD_PROJECT}_handle_server ${NEW}_handle_server 1100
 copy_volume ${OLD_PROJECT}_solr_data ${NEW}_solr_data 8983 statistics
-copy_volume ${OLD_PROJECT}_solr_data ${NEW}_solr_data 8983 authority
 
 $DC start dspacedb
-until docker exec dspacedb5 pg_isready -q -h 127.0.0.1 -U dspace; do sleep 2; done
-docker exec -i dspacedb5 psql -q -v ON_ERROR_STOP=1 -U dspace dspace < dump.sql
+until docker exec dspacedb$N pg_isready -q -h 127.0.0.1 -U dspace; do sleep 2; done
+docker exec -i dspacedb$N psql -q -v ON_ERROR_STOP=1 -U dspace dspace < dump.sql
 $DC run --rm --no-deps --entrypoint /bin/bash dspace -c "/dspace/bin/dspace database migrate ignored"
+echo "Data copied"
 )
 ```
-The server runs as user `dspace` with uid 1100 and Solr with uid 8983, so the copies must belong to them. If v7 keeps
-the assetstore in a folder of the host, use the full path of that folder instead of the volume name.
+
+The last line must be `Data copied`. The script stops at the first error, also when there is nothing to copy:
+
+- Leave out the `handle_server` line when v7 has no Handle server, and the `assetstore` line when all files are in S3.
+- When an assetstore is in a folder of the host, v7 or v9, write the full path of the folder instead of the volume name.
+- With many files, run the `assetstore` line once while v7 still runs. The second copy then takes only the new files.
+
+The server runs as user `dspace` with uid 1100 and Solr with uid 8983, so the copies must belong to them.
 
 Do not run `database repair`: the dump lists some migrations under the versions
 of CLARIN-DSpace 7.6 and DSpace renames them when the migration starts.
@@ -398,38 +458,52 @@ of CLARIN-DSpace 7.6 and DSpace renames them when the migration starts.
 
 ```sh
 $DC up -d --no-build
-docker exec dspace5 /dspace/bin/dspace index-discovery -b
-docker exec dspace5 /dspace/bin/dspace oai import -c
 ```
 
-The search index and the OAI index are built again, so they are not copied. The administrators come from v7.
-
-### Check, then switch nginx
-
-Both databases still run, so compare them. Run this in `dspacedb7` and in `dspacedb5`:
+Wait until the server answers with 200 (the `curl` from step 2). Then build the search index and the OAI index, they
+are not copied:
 
 ```sh
-docker exec dspacedb5 psql -U dspace -At -c "SELECT (SELECT count(*) FROM item WHERE in_archive), (SELECT count(*) FROM bitstream WHERE NOT deleted), (SELECT count(*) FROM eperson), (SELECT count(*) FROM handle)"
+docker exec dspace$N /dspace/bin/dspace index-discovery -b
+docker exec dspace$N /dspace/bin/dspace oai import -c
 ```
 
-The number of visits must be the same in both versions of Solr. Start `dspacesolr7` again for that:
+The administrators come from v7.
+
+### Check, then open the site
+
+Both databases still run, so compare them. The two lines must be the same:
 
 ```sh
-docker exec dspacesolr5 curl -s "http://localhost:8983/solr/statistics/select?q=*:*&rows=0"
+for db in dspacedb$OLD dspacedb$N; do docker exec $db psql -U dspace -At -c "SELECT (SELECT count(*) FROM item WHERE in_archive), (SELECT count(*) FROM bitstream WHERE NOT deleted), (SELECT count(*) FROM eperson), (SELECT count(*) FROM handle)"; done
 ```
 
-Log in, open an item with files, download one and look at its statistics. Then change nginx to the new ports (step 3)
-and move the cron jobs (step 4).
+`numFound`, the number of records in the statistics, must be the same too. Start Solr of v7 again for that:
+
+```sh
+docker start dspacesolr$OLD
+for solr in dspacesolr$OLD dspacesolr$N; do docker exec $solr curl -s "http://localhost:8983/solr/statistics/select?q=*:*&rows=0"; done
+```
+
+The browser reaches the server only through nginx. So change nginx to the new ports now (step 3), but let in only your
+own address (`allow 192.0.2.10; deny all;` in the `server` block). Log in, open an item with files, download one and
+look at its statistics.
+
+If v7 has its own Handle server, publish the ports of the new one now ([step 7](#7-handle-server)).
+
+If all is well, remove the `deny` line and move the cron jobs (step 4). With S3 leave out the `cleanup` job until you are
+sure that you stay on v9: it deletes files in the bucket, and v7 needs them if you go back.
 
 ### If Solr 9 cannot open the statistics
 
-Solr 9 opens an index that Solr 8 created. If an older Solr created it, the log of `dspacesolr5` shows
-`IndexFormatTooOldException`. Then move the records through files. Start `dspacesolr7` and `dspace7` again, but not
-the v7 UI, and export them:
+Solr 9 opens an index that Solr 8 created. If an older Solr created it, the log of the v9 Solr shows
+`IndexFormatTooOldException`. Then move the records through files. Start Solr and the server of v7 again, but not
+its UI, and export them:
 
 ```sh
-docker exec dspace7 /dspace/bin/dspace solr-export-statistics -d /tmp/statistics
-docker cp dspace7:/tmp/statistics ./statistics
+docker start dspacesolr$OLD dspace$OLD
+docker exec dspace$OLD /dspace/bin/dspace solr-export-statistics -d /tmp/statistics
+docker cp dspace$OLD:/tmp/statistics ./statistics
 ```
 
 Remove the copied core, start Solr with an empty one and import the files:
@@ -438,69 +512,86 @@ Remove the copied core, start Solr with an empty one and import the files:
 $DC stop dspacesolr
 docker run --rm --user root -v ${NEW}_solr_data:/to --entrypoint /bin/bash $IMAGE -c "rm -r /to/statistics"
 $DC start dspacesolr
-docker cp ./statistics dspace5:/tmp/statistics
-docker exec dspace5 /dspace/bin/dspace solr-import-statistics -d /tmp/statistics
+docker cp ./statistics dspace$N:/tmp/statistics
+docker exec dspace$N /dspace/bin/dspace solr-import-statistics -d /tmp/statistics
 ```
 
 ### Go back to 7.6.7
 
-The v7 volumes did not change, so stop v9, start v7 and point nginx back to the old ports:
+The v7 volumes did not change, so stop v9 and start v7:
 
 ```sh
 $DC stop
-docker start dspacedb7 dspacesolr7 dspace7 dspace-angular7
+docker start dspacedb$OLD dspacesolr$OLD dspace$OLD dspace-angular$OLD
 ```
 
+Then point nginx, the Handle port and the cron jobs back to v7.
+
 Everything that people added in v9 is lost for v7. Keep the v7 volumes and `dump.sql` until you are sure that you
-stay on v9, and never run `down -v`. Never run a command of v9 on the v7 database, not even `database info`: v9 changes
-the history of the migrations there.
+stay on v9. Never run a command of v9 on the v7 database, not even `database info`: v9 changes the history of the
+migrations there.
 
 ## 6. Shibboleth
 
-Shibboleth login is **on by default** (`clarin-dspace.cfg` lists `ClarinShibAuthentication`), and it
-reads the user from request headers: `eppn`, `mail`, `givenName`, `sn`, `SHIB-SCOPED-AFFILIATION` and
-`Shib-Identity-Provider`. With auto-register on, anyone who can send those headers to
-`/server/api/authn/shibboleth` logs in as any federated user. The proxy is the only thing that stops a
-client from forging them.
+Shibboleth login is **on by default** (`clarin-dspace.cfg` lists `ClarinShibAuthentication`). It reads the user from
+request headers. Their names are in `authentication-shibboleth.cfg` and `clarin-dspace.cfg`: `eppn`, `persistent-id`,
+`mail`, `givenName`, `sn`, `entitlement`, `SHIB-SCOPED-AFFILIATION` and `Shib-Identity-Provider`.
 
 - **No SP in front:** turn Shibboleth off in `local.cfg` (shown above). Password login still works.
-- **With an SP:** the Shibboleth SP must set those attributes, the proxy must clear any client-supplied
-  copy of each header before it reaches the backend, and `/server/api/authn/shibboleth` must be
-  reachable only through the SP.
+- **With an SP:** keep the Shibboleth part of your v7 nginx, see
+  [Using Nginx](https://github.com/ufal/clarin-dspace/wiki/Using-Nginx#shibboleth). The proxy removes these headers
+  from every client request, the SP sets them, and `/server/api/authn/shibboleth` goes through the SP.
 
 ## 7. Handle server
 
 The server container starts the Handle server when `/dspace/handle-server/config.dct` exists. The folder is the volume
-`handle_server`. An upgraded instance has the config and the keys from v7 there. For a new prefix create them, send
-`sitebndl.zip` to the Handle registry and restart the container:
+`handle_server`. An upgraded instance has the config and the keys from v7 there, it only needs the ports below.
+
+For a new prefix set `handle.prefix` in `local.cfg` first. Then create the config and let the server listen on all
+addresses of the container, because the container does not have the public one:
 
 ```sh
 docker exec -it dspace5 /dspace/bin/make-handle-config
+docker exec dspace5 sed -i 's/"bind_address" = "[^"]*"/"bind_address" = "0.0.0.0"/' /dspace/handle-server/config.dct
 $DC restart dspace
 ```
 
-Set `handle.prefix` in `local.cfg` and publish the port. Add to `ports` of the `dspace` service in
-`docker-compose-rest.yml`:
+Send `/dspace/handle-server/sitebndl.zip` to the Handle registry.
 
-```yaml
-      - published: 2641
-        target: 2641
-        protocol: tcp
-        host_ip: ${HANDLE_IP:?set HANDLE_IP}
-      - published: 2641
-        target: 2641
-        protocol: udp
-        host_ip: ${HANDLE_IP:?set HANDLE_IP}
-```
+The registry sends requests to port 2641. Publish it in one of two ways, and port 8010 (Handle over HTTP) the same way
+if you use it:
 
-Set `HANDLE_IP` in `.env` to the host IP that the registered Handle endpoint reaches (behind NAT,
-the host address the public IP forwards to). A second instance with its own Handle server on the
-same host needs its own IP because the registered endpoint uses port 2641. During the upgrade v7 must be stopped
-before v9 can use the port. The log is `/dspace/log/handle-server.log`.
+- **Nginx already forwards 2641**, as in the
+  [UFAL wiki](https://github.com/ufal/clarin-dspace/wiki/Handle-server-setup): publish a free port of the host and
+  change the nginx `stream` block to it. Add to `ports` of the `dspace` service in `docker-compose-rest.yml`:
+
+  ```yaml
+        - published: 2645
+          target: 2641
+          protocol: tcp
+          host_ip: ${HOST_IP}
+  ```
+
+- **Without nginx:** publish 2641 itself. Set `HANDLE_IP` in `.env` to the host IP that the registered Handle endpoint
+  reaches (behind NAT, the host address the public IP forwards to):
+
+  ```yaml
+        - published: 2641
+          target: 2641
+          protocol: tcp
+          host_ip: ${HANDLE_IP:?set HANDLE_IP}
+        - published: 2641
+          target: 2641
+          protocol: udp
+          host_ip: ${HANDLE_IP:?set HANDLE_IP}
+  ```
+
+Run `$DC up -d --no-build` after the change. Two instances cannot publish the same port on the same address, so v7 must
+be stopped if it uses it. The log is `/dspace/log/handle-server.log`.
 
 ## Namespace (serve under a subpath)
 
-To serve the instance under `/repository`, change these in `.env`:
+To serve the instance under `/repository`, change these in `.env`. Write them without a slash at the end:
 
 ```sh
 REST_URL=https://repo.example.org/repository/server
@@ -525,8 +616,9 @@ CORS is set from `dspace.ui.url`, which now carries a path, but a browser `Origi
 rest.cors.allowed-origins = https://repo.example.org
 ```
 
-Nginx then proxies `/repository/` and `/repository/server/`, and the health-check URL becomes
-`http://127.0.0.1:8085/repository/server/api`.
+Nginx then proxies `/repository/` and `/repository/server/`, and the block for registrations is
+`/repository/server/api/eperson/registrations`. Add `/repository` to the address in the SSR check too. The server
+answers at `http://127.0.0.1:8085/repository/server/api`.
 
 Crawlers read `robots.txt` only in the root of the domain, and the UI serves it there too:
 
@@ -551,7 +643,8 @@ if ($http_accept = "application/x-cmdi+xml") {
 
 - No Tomcat. The backend runs as `java -jar /dspace/webapps/server-boot.jar`, so the Tomcat symlink for
   the namespace is gone; use `SERVER_SERVLET_CONTEXT_PATH`.
-- `JAVA_OPTS` has no effect on the backend; set the heap with `JAVA_TOOL_OPTIONS`.
+- `JAVA_OPTS` has no effect on the backend; set the heap with `JAVA_TOOL_OPTIONS`. The commands in `/dspace/bin` still
+  use `JAVA_OPTS`, 2000 MB in the image. Raise it in the overlay if `index-discovery` runs out of memory.
 - `s3.upload.by.parts.enabled` and `S3_PATH_STYLE_ACCESS` are gone.
 - The OAI response cache is off by default (`oai.cache.enabled`). If you upgrade without Docker, delete the old files in
   `[dspace]/var/oai/requests`.
