@@ -42,6 +42,7 @@ import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.ProviderNotFoundException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.AuthenticationException;
+import org.springframework.web.util.WebUtils;
 
 /**
  * This class is copied from `ShibbolethLoginFilter` and modified by the
@@ -121,6 +122,10 @@ public class ClarinShibbolethLoginFilter extends StatelessLoginFilter {
             throw new BadCredentialsException("Not the Shibboleth login endpoint.");
         }
 
+        // Log in the user of this request, so start from a new context, not from the one of an older token
+        ContextUtil.abortContext(req);
+        req.removeAttribute(ContextUtil.DSPACE_CONTEXT);
+
         String emailHeader = configurationService.getProperty("authentication-shibboleth.email-header");
 
         Context context = ContextUtil.obtainContext(req);
@@ -183,6 +188,7 @@ public class ClarinShibbolethLoginFilter extends StatelessLoginFilter {
         if (StringUtils.isNotEmpty(verificationToken) && !consumeVerificationToken(ContextUtil.obtainContext(req),
                 verificationToken, dSpaceAuthentication.getName())) {
             log.error("The verification token was already used or does not belong to the authenticated user.");
+            clearOlderLoginCookie(req, res);
             res.sendRedirect(genericFailureUrl());
             this.closeOpenContext(req);
             return;
@@ -215,6 +221,7 @@ public class ClarinShibbolethLoginFilter extends StatelessLoginFilter {
         String authenticateHeaderValue = restAuthenticationService.getWwwAuthenticateHeaderValue(request, response);
 
         response.setHeader("WWW-Authenticate", authenticateHeaderValue);
+        clearOlderLoginCookie(request, response);
 
         String redirectUrl = (String) request.getAttribute(FAILURE_REDIRECT_ATTRIBUTE);
         if (StringUtils.isEmpty(redirectUrl)) {
@@ -290,10 +297,19 @@ public class ClarinShibbolethLoginFilter extends StatelessLoginFilter {
     }
 
     /**
+     * A failed login ends without the login cookie of an earlier login. A request without that cookie keeps its
+     * CSRF token.
+     */
+    private void clearOlderLoginCookie(HttpServletRequest request, HttpServletResponse response) {
+        if (WebUtils.getCookie(request, "Authorization-cookie") != null) {
+            restAuthenticationService.invalidateAuthenticationCookie(request, response);
+        }
+    }
+
+    /**
      * The e-mailed verification token is a bearer credential; it is valid for exactly one login of the account it
      * registered. Issuing the JWT closes the request's database session, so this runs first.
-     * @param authenticatedEmail the e-mail of the account the request authenticated as; a request that also carries
-     *                           another user's JWT is authenticated as that user without the token
+     * @param authenticatedEmail the e-mail of the account the request authenticated as
      * @return false when the token is already gone or belongs to someone else, nothing is deleted then
      */
     private boolean consumeVerificationToken(Context context, String verificationToken, String authenticatedEmail) {

@@ -21,6 +21,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.cookie;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
@@ -36,6 +37,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
+import jakarta.servlet.http.Cookie;
 import jakarta.ws.rs.core.MediaType;
 import org.apache.commons.lang3.StringUtils;
 import org.dspace.app.rest.authorization.impl.CanChangePasswordFeature;
@@ -920,10 +922,10 @@ public class ClarinShibbolethLoginFilterIT extends AbstractControllerIntegration
         deleteShibbolethUser(checkUserWasCreated(netId, IDP_TEST_EPERSON, email, null));
     }
 
-    // A request that carries another user's JWT is authenticated as that user (token refresh) without the token; it
-    // must not get a JWT back from the Shibboleth endpoint, and the token stays valid for its owner.
+    // The login by the verification token signs in the owner of the token, also in a browser where somebody else is
+    // signed in.
     @Test
-    public void tokenLoginWithAnotherUsersJwtDoesNotConsumeTheToken() throws Exception {
+    public void tokenLoginWithAnotherUsersJwtSignsInTheTokenOwner() throws Exception {
         configurationService.setProperty("plugin.sequence.org.dspace.authenticate.AuthenticationMethod",
                 new String[] {PASS_ONLY[0], SHIB_ONLY[0]});
         String netId = "registration-" + UUID.randomUUID();
@@ -936,15 +938,50 @@ public class ClarinShibbolethLoginFilterIT extends AbstractControllerIntegration
 
         String otherUsersJwt = getAuthToken(eperson.getEmail(), password);
         assertTrue(StringUtils.isNotBlank(otherUsersJwt));
-        getClient(otherUsersJwt).perform(post("/api/authn/shibboleth")
+        String ownersJwt = getClient(otherUsersJwt).perform(post("/api/authn/shibboleth")
                         .header(VERIFICATION_TOKEN_HEADER, verificationToken))
-                .andExpect(status().isFound())
-                .andExpect(redirectedUrl("http://localhost:4000/login?error=shibboleth-authentication-failed"));
-        assertNotNull(clarinVerificationTokenService.findByToken(context, verificationToken));
-
-        getClient().perform(post("/api/authn/shibboleth").header(VERIFICATION_TOKEN_HEADER, verificationToken))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getHeader("Authorization");
+        checkSignedInAs(ownersJwt, email);
         assertNull(clarinVerificationTokenService.findByToken(context, verificationToken));
+
+        deleteShibbolethUser(checkUserWasCreated(netId, IDP_TEST_EPERSON, email, null));
+    }
+
+    // The browser still sends the cookie of an earlier login, the next login signs in the user the IdP sent.
+    @Test
+    public void loginSignsInTheUserOfTheIdpAlsoWithAnOlderCookie() throws Exception {
+        Cookie olderCookie = getClient().perform(get("/api/authn/shibboleth")
+                        .header("Shib-Identity-Provider", IDP_TEST_EPERSON)
+                        .header("SHIB-NETID", NET_ID_TEST_EPERSON)
+                        .header("SHIB-MAIL", clarinEperson.getEmail()))
+                .andExpect(status().isFound())
+                .andReturn().getResponse().getCookie("Authorization-cookie");
+        assertNotNull(olderCookie);
+
+        String email = "second@mail.epic";
+        String netId = "second-" + UUID.randomUUID();
+        String token = getClient().perform(get("/api/authn/shibboleth")
+                        .cookie(olderCookie)
+                        .header("Shib-Identity-Provider", IDP_TEST_EPERSON)
+                        .header("SHIB-NETID", netId)
+                        .header("SHIB-MAIL", email))
+                .andExpect(status().isFound())
+                .andExpect(redirectedUrl("http://localhost:4000"))
+                .andReturn().getResponse().getHeader("Authorization");
+        checkSignedInAs(token, email);
+
+        // An IdP login that fails signs in nobody
+        getClient().perform(get("/api/authn/shibboleth").cookie(olderCookie))
+                .andExpect(redirectedUrl("http://localhost:4000/login/missing-headers"))
+                .andExpect(header().doesNotExist("Authorization"))
+                .andExpect(cookie().maxAge("Authorization-cookie", 0));
+
+        // Without a login cookie the failed login does not touch the cookies
+        getClient().perform(get("/api/authn/shibboleth"))
+                .andExpect(redirectedUrl("http://localhost:4000/login/missing-headers"))
+                .andExpect(cookie().doesNotExist("Authorization-cookie"))
+                .andExpect(cookie().doesNotExist("DSPACE-XSRF-COOKIE"));
 
         deleteShibbolethUser(checkUserWasCreated(netId, IDP_TEST_EPERSON, email, null));
     }
@@ -1228,6 +1265,13 @@ public class ClarinShibbolethLoginFilterIT extends AbstractControllerIntegration
             assertEquals(ePerson.getFirstName(), name);
         }
         return ePerson;
+    }
+
+    private void checkSignedInAs(String token, String email) throws Exception {
+        getClient(token.replace("Bearer ", "")).perform(get("/api/authn/status").param("embed", "eperson"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.authenticated", is(true)))
+                .andExpect(jsonPath("$._embedded.eperson.email", is(email)));
     }
 
     private void checkUserIsSignedIn(String token) throws Exception {
