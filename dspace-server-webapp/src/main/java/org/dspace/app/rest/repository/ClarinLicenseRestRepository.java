@@ -237,6 +237,10 @@ public class ClarinLicenseRestRepository extends DSpaceRestRepository<ClarinLice
             if (Objects.isNull(clarinLicense)) {
                 throw new ResourceNotFoundException("Clarin license with id: " + id + " not found");
             }
+            if (clarinLicense.getNonDeletedBitstreams() > 0) {
+                throw new DSpaceBadRequestException("Clarin License " + clarinLicense.getName() +
+                        " is in use and cannot be deleted");
+            }
 
             clarinLicenseService.delete(context, clarinLicense);
         } catch (SQLException e) {

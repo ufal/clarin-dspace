@@ -57,6 +57,7 @@ import org.dspace.content.clarin.ClarinLicense;
 import org.dspace.content.clarin.ClarinLicenseLabel;
 import org.dspace.content.clarin.ClarinLicenseResourceMapping;
 import org.dspace.content.clarin.ClarinUserRegistration;
+import org.dspace.content.service.BitstreamService;
 import org.dspace.content.service.clarin.ClarinLicenseLabelService;
 import org.dspace.content.service.clarin.ClarinLicenseResourceMappingService;
 import org.dspace.content.service.clarin.ClarinLicenseService;
@@ -76,6 +77,9 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 public class ClarinLicenseRestRepositoryIT extends AbstractControllerIntegrationTest {
 
     private static final String BASE_URI = "/api/core/clarinlicenses";
+
+    @Autowired
+    BitstreamService bitstreamService;
 
     @Autowired
     ClarinLicenseService clarinLicenseService;
@@ -486,6 +490,41 @@ public class ClarinLicenseRestRepositoryIT extends AbstractControllerIntegration
 
         getClient(authTokenAdmin).perform(get(BASE_URI + "/" + clarinLicense.getID()))
                 .andExpect(status().isNotFound());
+    }
+
+    // 400
+    @Test
+    public void deleteUsedClarinLicense() throws Exception {
+        context.turnOffAuthorisationSystem();
+        // the file gets the license from the metadata of its item
+        Bitstream bitstream = BitstreamBuilder.createBitstream(context, publicItem1, toInputStream("test", UTF_8))
+                .build();
+        context.restoreAuthSystemState();
+
+        String authTokenAdmin = getAuthToken(admin.getEmail(), password);
+        getClient(authTokenAdmin).perform(delete(BASE_URI + "/" + firstCLicense.getID()))
+                .andExpect(status().isBadRequest());
+
+        getClient(authTokenAdmin).perform(get(BASE_URI + "/" + firstCLicense.getID()))
+                .andExpect(status().isOk());
+        Assert.assertEquals(1, clarinLicenseResourceMappingService
+                .findByBitstreamUUID(context, bitstream.getID()).size());
+    }
+
+    @Test
+    public void deleteClarinLicenseOfDeletedBitstream() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Bitstream bitstream = BitstreamBuilder.createBitstream(context, publicItem1, toInputStream("test", UTF_8))
+                .build();
+        // a file deleted before its mappings were removed together with it
+        bitstream.setDeleted(true);
+        bitstreamService.update(context, bitstream);
+        context.restoreAuthSystemState();
+        Assert.assertEquals(1, clarinLicenseResourceMappingService
+                .findByBitstreamUUID(context, bitstream.getID()).size());
+
+        getClient(getAuthToken(admin.getEmail(), password)).perform(delete(BASE_URI + "/" + firstCLicense.getID()))
+                .andExpect(status().isNoContent());
     }
 
     // 401
