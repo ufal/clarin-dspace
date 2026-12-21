@@ -9,6 +9,7 @@ package org.dspace.app.rest;
 
 import static org.junit.Assert.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.io.InputStream;
@@ -105,6 +106,13 @@ public class ClarinFileDownloadLogIT extends AbstractControllerIntegrationTest {
         getClient().perform(get(contentUrl()).header("Range", "bytes=1-")).andExpect(status().isPartialContent());
         getClient().perform(get(zipUrl()).param("handleId", item.getHandle()).header("Range", "bytes=1-"))
                    .andExpect(status().isOk());
+
+        assertEquals(List.of(), appender.lines);
+    }
+
+    @Test
+    public void headRequestOfZipIsNotLogged() throws Exception {
+        getClient().perform(head(zipUrl()).param("handleId", item.getHandle())).andExpect(status().isOk());
 
         assertEquals(List.of(), appender.lines);
     }
