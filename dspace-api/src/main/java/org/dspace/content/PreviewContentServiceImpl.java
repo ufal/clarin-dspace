@@ -51,6 +51,7 @@ import org.dspace.content.service.PreviewContentService;
 import org.dspace.core.Constants;
 import org.dspace.core.Context;
 import org.dspace.services.ConfigurationService;
+import org.dspace.storage.bitstore.service.BitstreamStorageService;
 import org.dspace.util.FileInfo;
 import org.dspace.util.FileTreeViewGenerator;
 import org.slf4j.Logger;
@@ -106,6 +107,8 @@ public class PreviewContentServiceImpl implements PreviewContentService {
     ConfigurationService configurationService;
     @Autowired
     BitstreamService bitstreamService;
+    @Autowired
+    BitstreamStorageService bitstreamStorageService;
 
     @Override
     public PreviewContent create(Context context, Bitstream bitstream, String name, String content,
@@ -206,6 +209,10 @@ public class PreviewContentServiceImpl implements PreviewContentService {
         } catch (IOException e) {
             log.error("IOException during file processing: ", e);
             throw e;
+        } finally {
+            if (Objects.nonNull(file)) {
+                bitstreamStorageService.releaseFile(bitstream, file);
+            }
         }
         return fileInfos;
     }

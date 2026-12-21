@@ -205,4 +205,9 @@ public interface BitstreamStorageService {
      */
     public File retrieveFile(Context context, Bitstream bitstream) throws SQLException, IOException;
 
+    /**
+     * CLARIN: Delete the file from {@link #retrieveFile(Context, Bitstream)} if it is only a temporary copy.
+     */
+    public void releaseFile(Bitstream bitstream, File file) throws IOException;
+
 }
