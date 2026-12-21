@@ -308,9 +308,28 @@
 
 
     <Filters>
+        <!-- This filter is only used in the OpenAIRE data context ([oai]/openaire_data).
+             It returns an Item record:
+               * If it is publicly accessible OR Withdrawn (for tombstones)
+               * AND the Openaire "dc.relation" is specified
+        -->
         <Filter id="openaireFilter">
             <Definition>
-                <Custom ref="openaireRelationCondition"/>
+                <And>
+                    <LeftCondition>
+                        <Or>
+                            <LeftCondition>
+                                <Custom ref="itemAccessCondition"/>
+                            </LeftCondition>
+                            <RightCondition>
+                                <Custom ref="itemWithdrawnCondition"/>
+                            </RightCondition>
+                        </Or>
+                    </LeftCondition>
+                    <RightCondition>
+                        <Custom ref="openaireRelationCondition"/>
+                    </RightCondition>
+                </And>
             </Definition>
         </Filter>
         <Filter id="ExcludeItemsInComOrCol">
@@ -442,28 +461,28 @@
                         </And>
                     </LeftCondition>
                     <RightCondition>
-                        <Or>
+                        <And>
                             <LeftCondition>
-                                <And>
+                                <Or>
                                     <LeftCondition>
-                                        <Or>
-                                            <LeftCondition>
-                                                <Custom ref="itemAccessCondition"/>
-                                            </LeftCondition>
-                                            <RightCondition>
-                                                <Custom ref="itemWithdrawnCondition"/>
-                                            </RightCondition>
-                                        </Or>
+                                        <Custom ref="itemAccessCondition"/>
                                     </LeftCondition>
                                     <RightCondition>
-                                        <Custom ref="driverAccessCondition"/>
+                                        <Custom ref="itemWithdrawnCondition"/>
                                     </RightCondition>
-                                </And>
+                                </Or>
                             </LeftCondition>
                             <RightCondition>
-                                <Custom ref="openaireRelationCondition"/>
+                                <Or>
+                                    <LeftCondition>
+                                        <Custom ref="driverAccessCondition"/>
+                                    </LeftCondition>
+                                    <RightCondition>
+                                        <Custom ref="openaireRelationCondition"/>
+                                    </RightCondition>
+                                </Or>
                             </RightCondition>
-                        </Or>
+                        </And>
                     </RightCondition>
                 </And>
             </Definition>
