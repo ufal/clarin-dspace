@@ -541,4 +541,9 @@ public class BitstreamStorageServiceImpl implements BitstreamStorageService, Ini
         return this.getStore(storeNumber).getFile(bitstream);
     }
 
+    @Override
+    public void releaseFile(Bitstream bitstream, File file) throws IOException {
+        this.getStore(whichStoreNumber(bitstream)).releaseFile(file);
+    }
+
 }

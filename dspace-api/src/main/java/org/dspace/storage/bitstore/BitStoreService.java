@@ -106,4 +106,11 @@ public interface BitStoreService {
             "getFile(Bitstream) is only supported by the local DSBitStoreService assetstore");
     }
 
+    /**
+     * CLARIN: Call it when the file from {@link #getFile(Bitstream)} is not needed any more. A store that made a
+     * temporary copy deletes it here. Other stores must leave the file alone, because it is the stored one.
+     */
+    default void releaseFile(File file) {
+    }
+
 }

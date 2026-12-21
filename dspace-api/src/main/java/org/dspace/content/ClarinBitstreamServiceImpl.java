@@ -102,6 +102,7 @@ public class ClarinBitstreamServiceImpl implements ClarinBitstreamService {
         File file = bitstreamStorageService.retrieveFile(context, bitstream);
         if (Objects.nonNull(file)) {
             receivedMetadata.put("size_bytes", file.length());
+            bitstreamStorageService.releaseFile(bitstream, file);
         }
         //check that new calculated values match the expected values
         if (MapUtils.isEmpty(receivedMetadata) || !valid(bitstream, receivedMetadata)) {
