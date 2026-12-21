@@ -11,7 +11,10 @@ import java.io.IOException;
 import java.sql.SQLException;
 import java.text.ParseException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.solr.client.solrj.SolrServerException;
@@ -20,10 +23,12 @@ import org.dspace.app.rest.model.UsageReportPointCountryRest;
 import org.dspace.app.rest.model.UsageReportPointDateRest;
 import org.dspace.app.rest.model.UsageReportPointDsoTotalVisitsRest;
 import org.dspace.app.rest.model.UsageReportRest;
+import org.dspace.authorize.service.AuthorizeService;
 import org.dspace.content.Bitstream;
 import org.dspace.content.DSpaceObject;
 import org.dspace.content.Item;
 import org.dspace.content.Site;
+import org.dspace.content.service.BitstreamService;
 import org.dspace.core.Constants;
 import org.dspace.core.Context;
 import org.dspace.handle.service.HandleService;
@@ -52,6 +57,12 @@ public class UsageReportUtils {
 
     @Autowired
     private HandleService handleService;
+
+    @Autowired
+    private AuthorizeService authorizeService;
+
+    @Autowired
+    private BitstreamService bitstreamService;
 
     public static final String TOTAL_VISITS_REPORT_ID = "TotalVisits";
     public static final String TOTAL_VISITS_PER_MONTH_REPORT_ID = "TotalVisitsPerMonth";
@@ -160,10 +171,13 @@ public class UsageReportUtils {
                 String handle = StringUtils.substringAfterLast(urlOfItem, "handle/");
                 if (handle != null) {
                     DSpaceObject dso = handleService.resolveToObject(context, handle);
-                    totalVisitPoint.setId(dso != null ? dso.getID().toString() : urlOfItem);
-                    totalVisitPoint.setLabel(dso != null ? dso.getName() : urlOfItem);
-                    totalVisitPoint.addValue("views", Integer.valueOf(dataset.getMatrix()[0][i]));
-                    usageReportRest.addPoint(totalVisitPoint);
+                    // Only expose items the current user is allowed to read
+                    if (dso != null && authorizeService.authorizeActionBoolean(context, dso, Constants.READ)) {
+                        totalVisitPoint.setId(dso.getID().toString());
+                        totalVisitPoint.setLabel(dso.getName());
+                        totalVisitPoint.addValue("views", Integer.valueOf(dataset.getMatrix()[0][i]));
+                        usageReportRest.addPoint(totalVisitPoint);
+                    }
                 }
             }
         }
@@ -257,16 +271,39 @@ public class UsageReportUtils {
             Dataset dataset = this.getDSOStatsDataset(context, dso, 1, Constants.BITSTREAM);
 
             UsageReportRest usageReportRest = new UsageReportRest();
+            Map<UUID, UsageReportPointDsoTotalVisitsRest> points = new HashMap<>();
             for (int i = 0; i < dataset.getColLabels().size(); i++) {
+                String bitstreamId = dataset.getColLabelsAttrs().get(i).get("id");
+                // Only expose bitstreams the current user is allowed to read; resolve in a
+                // legacy-id-safe way so migrated statistics rows don't break the report
+                Bitstream bitstream = StringUtils.isBlank(bitstreamId)
+                    ? null : bitstreamService.findByIdOrLegacyId(context, bitstreamId);
+                if (bitstream == null
+                    || !authorizeService.authorizeActionBoolean(context, bitstream, Constants.READ)) {
+                    continue;
+                }
+
+                int views = Integer.parseInt(dataset.getMatrix()[0][i]);
+                UsageReportPointDsoTotalVisitsRest existing = points.get(bitstream.getID());
+                if (existing != null) {
+                    existing.getValues().merge("views", views, Integer::sum);
+                    if (existing.getId().equalsIgnoreCase(bitstreamId)) {
+                        existing.setLabel(dataset.getColLabels().get(i));
+                    }
+                    continue;
+                }
                 UsageReportPointDsoTotalVisitsRest totalDownloadsPoint = new UsageReportPointDsoTotalVisitsRest();
                 totalDownloadsPoint.setType("bitstream");
 
-                totalDownloadsPoint.setId(dataset.getColLabelsAttrs().get(i).get("id"));
+                totalDownloadsPoint.setId(bitstream.getID().toString());
                 totalDownloadsPoint.setLabel(dataset.getColLabels().get(i));
 
-                totalDownloadsPoint.addValue("views", Integer.valueOf(dataset.getMatrix()[0][i]));
+                totalDownloadsPoint.addValue("views", views);
+                points.put(bitstream.getID(), totalDownloadsPoint);
                 usageReportRest.addPoint(totalDownloadsPoint);
             }
+            usageReportRest.getPoints().sort((a, b) -> Integer.compare(
+                b.getValues().get("views"), a.getValues().get("views")));
             return usageReportRest;
         }
         throw new IllegalArgumentException("TotalDownloads report only available for items and bitstreams");

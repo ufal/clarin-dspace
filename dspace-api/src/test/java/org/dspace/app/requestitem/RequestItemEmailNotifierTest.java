@@ -12,18 +12,25 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.not;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.time.Period;
 
 import jakarta.mail.Address;
 import jakarta.mail.Message;
+import jakarta.mail.Multipart;
 import jakarta.mail.Provider;
 import jakarta.mail.Session;
 import jakarta.mail.internet.InternetAddress;
@@ -41,6 +48,7 @@ import org.dspace.content.Collection;
 import org.dspace.content.Community;
 import org.dspace.content.Item;
 import org.dspace.content.factory.ContentServiceFactory;
+import org.dspace.content.service.BitstreamFormatService;
 import org.dspace.content.service.BitstreamService;
 import org.dspace.handle.factory.HandleServiceFactory;
 import org.dspace.handle.service.HandleService;
@@ -75,6 +83,7 @@ public class RequestItemEmailNotifierTest
 
     private static ConfigurationService configurationService;
     private static BitstreamService bitstreamService;
+    private static BitstreamFormatService bitstreamFormatService;
     private static HandleService handleService;
     private static RequestItemService requestItemService;
     private static RequestItemEmailNotifier requestItemEmailNotifier;
@@ -91,6 +100,8 @@ public class RequestItemEmailNotifierTest
                 = DSpaceServicesFactory.getInstance().getConfigurationService();
         bitstreamService
                 = ContentServiceFactory.getInstance().getBitstreamService();
+        bitstreamFormatService
+                = ContentServiceFactory.getInstance().getBitstreamFormatService();
         handleService
                 = HandleServiceFactory.getInstance().getHandleService();
         requestItemService
@@ -163,7 +174,6 @@ public class RequestItemEmailNotifierTest
         // Configure the help desk strategy.
         configurationService.setProperty("mail.helpdesk", HELPDESK_ADDRESS);
         configurationService.setProperty("mail.helpdesk.name", HELPDESK_NAME);
-        configurationService.setProperty("request.item.helpdesk.override", "true");
 
         // Ensure that mail is "sent".
         configurationService.setProperty("mail.server.disabled", "false");
@@ -195,6 +205,11 @@ public class RequestItemEmailNotifierTest
 
         assertThat("Should contain the test custom message",
                 (String)content, containsString(TEST_MESSAGE));
+
+        assertEquals("Subject should carry the repository short name.",
+                configurationService.getProperty("dspace.shortname")
+                        + ": Request for Copy of Restricted Document is Granted",
+                myMessage.getSubject());
     }
 
     /**
@@ -236,7 +251,6 @@ public class RequestItemEmailNotifierTest
         // Configure the help desk strategy.
         configurationService.setProperty("mail.helpdesk", HELPDESK_ADDRESS);
         configurationService.setProperty("mail.helpdesk.name", HELPDESK_NAME);
-        configurationService.setProperty("request.item.helpdesk.override", "true");
 
         // Ensure that mail is "sent".
         configurationService.setProperty("mail.server.disabled", "false");
@@ -272,6 +286,72 @@ public class RequestItemEmailNotifierTest
         // FIXME Note that this depends on the content of the rejection template!
         assertThat("Should contain the word 'denied'.",
                 (String)content, containsString("denied"));
+
+        assertEquals("Subject should carry the repository short name.",
+                configurationService.getProperty("dspace.shortname")
+                        + ": Request for Copy of Restricted Document is Denied",
+                myMessage.getSubject());
+    }
+
+    @Test
+    public void testSendResponseWithBitstreamOfAnotherItemIsNotSent() throws Exception {
+        RequestItem request = acceptedSingleFileRequest(true);
+        Session session = DSpaceServicesFactory.getInstance().getEmailService().getSession();
+        Provider transportProvider = new Provider(Provider.Type.TRANSPORT,
+                DUMMY_PROTO, JavaMailTestTransport.class.getCanonicalName(), "DSpace", "1.0");
+        session.addProvider(transportProvider);
+        session.setProvider(transportProvider);
+        session.setProtocolForAddress("rfc822", DUMMY_PROTO);
+
+        Message previous = JavaMailTestTransport.getMessage();
+        String disabled = configurationService.getProperty("mail.server.disabled");
+        try {
+            configurationService.setProperty("mail.server.disabled", "false");
+            assertThrows(IOException.class,
+                    () -> requestItemEmailNotifier.sendResponse(context, request, "Subject", TEST_MESSAGE));
+            assertSame(previous, JavaMailTestTransport.getMessage());
+        } finally {
+            configurationService.setProperty("mail.server.disabled", disabled);
+        }
+    }
+
+    @Test
+    public void testSendResponseRestoresAuthorizationWhenRetrieveFails() throws Exception {
+        RequestItem request = acceptedSingleFileRequest(false);
+        BitstreamStorageService originalService = StorageServiceFactory.getInstance().getBitstreamStorageService();
+        BitstreamStorageService spyService = spy(originalService);
+        doThrow(new IOException("Retrieval failed")).when(spyService).retrieve(any(), eq(request.getBitstream()));
+
+        ReflectionTestUtils.setField(bitstreamService, "bitstreamStorageService", spyService);
+        try {
+            assertThrows(IOException.class,
+                    () -> requestItemEmailNotifier.sendResponse(context, request, "Subject", TEST_MESSAGE));
+            Mockito.verify(spyService).retrieve(any(), eq(request.getBitstream()));
+            assertFalse(context.ignoreAuthorization());
+        } finally {
+            ReflectionTestUtils.setField(bitstreamService, "bitstreamStorageService", originalService);
+        }
+    }
+
+    private RequestItem acceptedSingleFileRequest(boolean fromAnotherItem) throws Exception {
+        context.turnOffAuthorisationSystem();
+        try {
+            Community community = CommunityBuilder.createCommunity(context).build();
+            Collection collection = CollectionBuilder.createCollection(context, community).build();
+            Item item = ItemBuilder.createItem(context, collection).withTitle("Requested item").build();
+            Item owner = fromAnotherItem ? ItemBuilder.createItem(context, collection).build() : item;
+            Bitstream bitstream = BitstreamBuilder
+                    .createBitstream(context, owner, new ByteArrayInputStream(new byte[1]))
+                    .withName("small.txt")
+                    .withMimeType("text/plain")
+                    .build();
+            return RequestItemBuilder.createRequestItem(context, item, bitstream)
+                    .withAllFiles(false)
+                    .withAcceptRequest(true)
+                    .build();
+        } finally {
+            context.restoreAuthSystemState();
+        }
     }
 
     @Test
@@ -434,6 +514,120 @@ public class RequestItemEmailNotifierTest
         }
     }
 
+    /**
+     * A granted single-file request for a bitstream of the requested item
+     * still gets the file attached.
+     *
+     * @throws Exception passed through.
+     */
+    @Test
+    public void testSendResponseAttachesOwnBitstream() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Community com = CommunityBuilder.createCommunity(context)
+                .withName("Top Community")
+                .build();
+        Collection col = CollectionBuilder.createCollection(context, com)
+                .build();
+        Item item = ItemBuilder.createItem(context, col)
+                .withTitle("Requested Item")
+                .build();
+        Bitstream bitstream = BitstreamBuilder
+                .createBitstream(context, item, new ByteArrayInputStream("payload".getBytes()))
+                .withName("file.txt")
+                .build();
+        context.restoreAuthSystemState();
+
+        Message sent = sendGrant(singleFileGrant(item, bitstream),
+                "Grant for an own bitstream");
+
+        Object content = sent.getContent();
+        assertThat("The item's own bitstream must be attached",
+                content, instanceOf(Multipart.class));
+        Multipart parts = (Multipart) content;
+        assertEquals("Body and one attachment expected", 2, parts.getCount());
+        assertEquals("file.txt", parts.getBodyPart(1).getFileName());
+    }
+
+    /**
+     * A granted single-file request for an internal-format bitstream (here the
+     * deposit licence) fails and sends no e-mail, even though the bitstream
+     * belongs to the requested item.
+     *
+     * @throws Exception passed through.
+     */
+    @Test
+    public void testSendResponseWithInternalFormatIsNotSent() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Community com = CommunityBuilder.createCommunity(context)
+                .withName("Top Community")
+                .build();
+        Collection col = CollectionBuilder.createCollection(context, com)
+                .build();
+        Item item = ItemBuilder.createItem(context, col)
+                .withTitle("Requested Item")
+                .build();
+        Bitstream license = BitstreamBuilder
+                .createBitstream(context, item, new ByteArrayInputStream("license".getBytes()), "LICENSE")
+                .withName("license.txt")
+                .build();
+        license.setFormat(context, bitstreamFormatService.findByShortDescription(context, "License"));
+        bitstreamService.update(context, license);
+        context.restoreAuthSystemState();
+        assertTrue("The License format must be internal for this test",
+                license.getFormat(context).isInternal());
+
+        useTestTransport();
+        Message previous = JavaMailTestTransport.getMessage();
+        assertThrows(IOException.class, () -> requestItemEmailNotifier.sendResponse(context,
+                singleFileGrant(item, license), "Grant for an internal bitstream", TEST_MESSAGE));
+        assertSame("No e-mail may be sent", previous, JavaMailTestTransport.getMessage());
+    }
+
+    /**
+     * Build a granted single-file request, as the approver's decision leaves it,
+     * without storing it.
+     */
+    private RequestItem singleFileGrant(Item item, Bitstream bitstream) {
+        RequestItem ri = new RequestItem();
+        ri.setAccept_request(true);
+        ri.setItem(item);
+        ri.setBitstream(bitstream);
+        ri.setAllfiles(false);
+        ri.setReqEmail(REQUESTOR_ADDRESS);
+        ri.setReqName(REQUESTOR_NAME);
+        return ri;
+    }
+
+    /**
+     * Send the response through the fake transport and return the captured message.
+     * The transport keeps the last message of any test, so each caller passes its
+     * own subject and the check below proves the message came from this call.
+     */
+    private Message sendGrant(RequestItem ri, String subject) throws Exception {
+        useTestTransport();
+
+        requestItemEmailNotifier.sendResponse(context, ri, subject, TEST_MESSAGE);
+
+        Message sent = JavaMailTestTransport.getMessage();
+        assertEquals("The response should have been sent", subject, sent.getSubject());
+        return sent;
+    }
+
+    /**
+     * Send e-mails through the fake transport, which keeps the last message.
+     */
+    private void useTestTransport() throws Exception {
+        Session session = DSpaceServicesFactory.getInstance().getEmailService().getSession();
+        Provider transportProvider = new Provider(Provider.Type.TRANSPORT,
+                DUMMY_PROTO, JavaMailTestTransport.class.getCanonicalName(),
+                "DSpace", "1.0");
+        session.addProvider(transportProvider);
+        session.setProvider(transportProvider);
+        session.setProtocolForAddress("rfc822", DUMMY_PROTO);
+        configurationService.setProperty("mail.helpdesk", HELPDESK_ADDRESS);
+        configurationService.setProperty("mail.helpdesk.name", HELPDESK_NAME);
+        configurationService.setProperty("mail.server.disabled", "false");
+    }
 
     /**
      * Test of requestOpenAccess method, of class RequestItemEmailNotifier.

@@ -792,6 +792,31 @@ public class CollectionRestRepositoryIT extends AbstractControllerIntegrationTes
     }
 
     @Test
+    public void findSubmitAuthorizedWithQuerySyntaxCharactersTest() throws Exception {
+        context.turnOffAuthorisationSystem();
+        parentCommunity = CommunityBuilder.createCommunity(context)
+                                          .withName("Parent Community")
+                                          .build();
+        CollectionBuilder.createCollection(context, parentCommunity)
+                         .withName("Sample collection")
+                         .withSubmitterGroup(eperson)
+                         .build();
+        context.restoreAuthSystemState();
+
+        // The autocomplete query escapes the user input, so it is searched as literal text
+        String tokenEPerson = getAuthToken(eperson.getEmail(), password);
+        getClient(tokenEPerson).perform(get("/api/core/collections/search/findSubmitAuthorized")
+                 .param("query", "{!x"))
+                 .andExpect(status().isOk())
+                 .andExpect(jsonPath("$.page.totalElements", is(0)));
+
+        getClient(tokenEPerson).perform(get("/api/core/collections/search/findSubmitAuthorized")
+                 .param("query", "_val_:x"))
+                 .andExpect(status().isOk())
+                 .andExpect(jsonPath("$.page.totalElements", is(0)));
+    }
+
+    @Test
     public void findAuthorizedByCommunityWithQueryTest() throws Exception {
 
         context.turnOffAuthorisationSystem();
@@ -1238,6 +1263,56 @@ public class CollectionRestRepositoryIT extends AbstractControllerIntegrationTes
         } finally {
             CollectionBuilder.deleteCollection(idRef.get());
             CollectionBuilder.deleteCollection(idRefNoEmbeds.get());
+        }
+    }
+
+    @Test
+    public void createWithHandleTest() throws Exception {
+        context.turnOffAuthorisationSystem();
+        //** GIVEN **
+        //1. A community-collection structure with one parent community with sub-community and one collection.
+        parentCommunity = CommunityBuilder.createCommunity(context)
+                .withName("Parent Community")
+                .build();
+        configurationService.setProperty("handle.prefix", "test");
+        context.restoreAuthSystemState();
+
+        AtomicReference<String> handle = new AtomicReference<>();
+        AtomicReference<UUID> idRef = new AtomicReference<>();
+
+        ObjectMapper mapper = new ObjectMapper();
+        CollectionRest collectionRest = new CollectionRest();
+        // We send a name but the created collection should set this to the title
+        collectionRest.setName("Collection");
+        String handleStr = "test/collection";
+        collectionRest.setHandle(handleStr);
+
+        String authToken = getAuthToken(admin.getEmail(), password);
+        try {
+            getClient(authToken).perform(post("/api/core/collections")
+                            .content(mapper.writeValueAsBytes(collectionRest))
+                            .param("parent", parentCommunity.getID().toString())
+                            .contentType(contentType)
+                            .param("embed", CollectionMatcher.getEmbedsParameter()))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$", Matchers.allOf(
+                            hasJsonPath("$.handle", is(handleStr)))))
+                    // capture "handle" returned in JSON response and check against the metadata
+                    .andDo(result -> handle.set(
+                            read(result.getResponse().getContentAsString(), "$.handle")))
+                    .andDo(result -> idRef.set(
+                            UUID.fromString(read(result.getResponse().getContentAsString(), "$.id"))))
+                    .andExpect(jsonPath("$",
+                            hasJsonPath("$.metadata", Matchers.allOf(
+                                            matchMetadataNotEmpty("dc.identifier.uri"),
+                                            matchMetadataStringEndsWith("dc.identifier.uri", handle.get())
+                                    )
+                            )));
+        } finally {
+            // Delete the created community (cleanup after ourselves!)
+            if (idRef.get() != null) {
+                CollectionBuilder.deleteCollection(idRef.get());
+            }
         }
     }
 

@@ -7,6 +7,8 @@
  */
 package org.dspace.app.mediafilter;
 
+import static org.dspace.discovery.FullTextContentStreams.FORMAT_FILTER_SOURCE_PREFIX;
+
 import java.io.InputStream;
 import java.sql.SQLException;
 import java.time.LocalDate;
@@ -14,9 +16,11 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.apache.commons.lang3.StringUtils;
@@ -39,6 +43,7 @@ import org.dspace.content.service.ItemService;
 import org.dspace.core.Constants;
 import org.dspace.core.Context;
 import org.dspace.core.SelfNamedPlugin;
+import org.dspace.discovery.FullTextContentStreams;
 import org.dspace.eperson.Group;
 import org.dspace.eperson.service.GroupService;
 import org.dspace.scripts.handler.DSpaceRunnableHandler;
@@ -331,6 +336,7 @@ public class MediaFilterServiceImpl implements MediaFilterService, InitializingB
         // check if destination bitstream exists
         Bundle existingBundle = null;
         List<Bitstream> existingBitstreams = new ArrayList<>();
+        List<Map.Entry<Bundle, Bitstream>> staleBitstreams = new ArrayList<>();
         List<Bundle> bundles = itemService.getBundles(item, formatFilter.getBundleName());
 
         if (!bundles.isEmpty()) {
@@ -340,6 +346,10 @@ public class MediaFilterServiceImpl implements MediaFilterService, InitializingB
 
                 for (Bitstream bitstream : bitstreams) {
                     if (bitstream.getName().trim().equals(newName.trim())) {
+                        if (!overWrite && isStaleExtractedText(context, item, source, formatFilter, bitstream)) {
+                            staleBitstreams.add(Map.entry(bundle, bitstream));
+                            continue;
+                        }
                         existingBundle = bundle;
                         existingBitstreams.add(bitstream);
                     }
@@ -347,8 +357,17 @@ public class MediaFilterServiceImpl implements MediaFilterService, InitializingB
             }
         }
 
-        // if exists and overwrite = false, exit
-        if (!overWrite && (!existingBitstreams.isEmpty())) {
+        // The text of a replaced file must not outlive it, also when the new file yields no text or fails
+        if (!staleBitstreams.isEmpty()) {
+            for (Map.Entry<Bundle, Bitstream> stale : staleBitstreams) {
+                bundleService.removeBitstream(context, stale.getKey(), stale.getValue());
+            }
+            logInfo("REMOVED: '" + newName + "' (item: " + item.getHandle()
+                        + ") because it was not extracted from the current bitstream " + source.getID());
+        }
+
+        // if a match remains and overwrite = false, exit
+        if (!overWrite && !existingBitstreams.isEmpty()) {
             if (!isQuiet) {
                 logInfo("SKIPPED: bitstream " + source.getID()
                                        + " (item: " + item.getHandle() + ") because '" + newName + "' already exists");
@@ -393,9 +412,16 @@ public class MediaFilterServiceImpl implements MediaFilterService, InitializingB
             Bitstream b = bitstreamService.create(context, targetBundle, destStream);
             // set the name, source and description of the bitstream
             b.setName(context, newName);
-            b.setSource(context, "Written by FormatFilter " + formatFilter.getClass().getName() +
+            b.setSource(context, FORMAT_FILTER_SOURCE_PREFIX + formatFilter.getClass().getName() +
                     " on " + DCDate.getCurrent() + " (GMT).");
             b.setDescription(context, formatFilter.getDescription());
+            // Tie extracted text to this exact source file, see FullTextContentStreams
+            String sourceChecksum = FullTextContentStreams.getSourceChecksum(source);
+            if (FullTextContentStreams.FULLTEXT_BUNDLE.equals(targetBundle.getName()) && sourceChecksum != null) {
+                bitstreamService.addMetadata(context, b, FullTextContentStreams.SOURCE_CHECKSUM_SCHEMA,
+                        FullTextContentStreams.SOURCE_CHECKSUM_ELEMENT,
+                        FullTextContentStreams.SOURCE_CHECKSUM_QUALIFIER, null, sourceChecksum);
+            }
             // Set the format of the bitstream
             BitstreamFormat bf = bitstreamFormatService.findByShortDescription(context,
                     formatFilter.getFormatString());
@@ -424,6 +450,42 @@ public class MediaFilterServiceImpl implements MediaFilterService, InitializingB
         }
 
         return true;
+    }
+
+    /**
+     * Extracted text is only indexed when the source checksum it records belongs to a current source file with
+     * the same name, and admin-only text (a restricted TEXT bundle) must record one, see
+     * {@link FullTextContentStreams}. Extract it again, without waiting for a forced run, when it records the
+     * checksum of a file that is gone (replaced by another file with the same name), or when it is filter output
+     * that predates the checksum and has no READ policies while TEXT is a restricted bundle
+     * (e.g. copied by versioning). Text the media filter did not write
+     * (e.g. uploaded OCR text) and older filter output that still has READ policies are left alone.
+     */
+    private boolean isStaleExtractedText(Context context, Item item, Bitstream source, FormatFilter formatFilter,
+                                         Bitstream existingBitstream) throws SQLException {
+        if (!FullTextContentStreams.FULLTEXT_BUNDLE.equals(formatFilter.getBundleName())
+                || !StringUtils.startsWith(existingBitstream.getSource(), FORMAT_FILTER_SOURCE_PREFIX)
+                || FullTextContentStreams.getSourceChecksum(source) == null) {
+            return false;
+        }
+        Set<String> sourceChecksums = new HashSet<>();
+        for (Bundle bundle : itemService.getBundles(item, Constants.CONTENT_BUNDLE_NAME)) {
+            for (Bitstream bitstream : bundle.getBitstreams()) {
+                if (StringUtils.equals(source.getName(), bitstream.getName())) {
+                    sourceChecksums.add(FullTextContentStreams.getSourceChecksum(bitstream));
+                }
+            }
+        }
+        String recordedChecksum = bitstreamService.getMetadataFirstValue(existingBitstream,
+                FullTextContentStreams.SOURCE_CHECKSUM_SCHEMA, FullTextContentStreams.SOURCE_CHECKSUM_ELEMENT,
+                FullTextContentStreams.SOURCE_CHECKSUM_QUALIFIER, Item.ANY);
+        if (recordedChecksum != null) {
+            return !sourceChecksums.contains(recordedChecksum);
+        }
+        List<String> restrictedBundles = List.of(configurationService.getArrayProperty(
+            "core.authorization.restricted-bundle", Constants.DEFAULT_RESTRICTED_BUNDLES));
+        return restrictedBundles.contains(FullTextContentStreams.FULLTEXT_BUNDLE)
+                && authorizeService.getPoliciesActionFilter(context, existingBitstream, Constants.READ).isEmpty();
     }
 
     @Override
@@ -469,7 +531,9 @@ public class MediaFilterServiceImpl implements MediaFilterService, InitializingB
      * by remove all resource policies and
      * set derivative bitstreams to be publicly accessible or
      * replace derivative bitstreams policies using
-     * the same in the source bitstream.
+     * the same in the source bitstream. If the bundle name
+     * is configured in the list of restricted-bundles it will
+     * have all policies cleared
      *
      * @param context the context
      * @param bitstream derivative bitstream
@@ -482,6 +546,16 @@ public class MediaFilterServiceImpl implements MediaFilterService, InitializingB
                                                      Bitstream source) throws SQLException, AuthorizeException {
 
         authorizeService.removeAllPolicies(context, bitstream);
+
+        // Return early after clearing policies if any bundle of this bitstream
+        // is in the list of admin-only bundles
+        List<String> restrictedBundles = List.of(configurationService.getArrayProperty(
+            "core.authorization.restricted-bundle",Constants.DEFAULT_RESTRICTED_BUNDLES));
+        for (Bundle bundle : bitstream.getBundles()) {
+            if (restrictedBundles.contains(bundle.getName())) {
+                return;
+            }
+        }
 
         if (publicFiltersClasses.contains(formatFilter.getClass().getSimpleName())) {
             Group anonymous = groupService.findByName(context, Group.ANONYMOUS);

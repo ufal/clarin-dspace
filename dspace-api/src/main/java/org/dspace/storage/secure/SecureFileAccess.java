@@ -8,6 +8,7 @@
 package org.dspace.storage.secure;
 
 import java.io.BufferedReader;
+import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -28,14 +29,16 @@ public final class SecureFileAccess {
     private SecureFileAccess() {}
 
     /**
-     * Validate a given path against an allowed base path. Does not attempt to calculate "real path"
-     * before validation, as this breaks for new files which don't yet exist. This can make the resulting
-     * validation still vulnerable to symlink traversal in some cases
+     * Validate a given path against an allowed base path.
+     * Resolve allowed base paths to their real paths and map a file under a symlinked base onto the real base.
+     * The file itself may not exist yet, so its real path is not resolved. This can leave validation
+     * vulnerable to symlink traversal in some cases.
      * @param file the unvalidated file, usually derived from user input or configuration
      *             This MUST be an absolute path, and the caller is expected to calculate it based on best
      *             context (e.g. configured base path, CWD, dspace.dir, and so on)
      * @param allowedBasePaths list of allowed base paths for this use case as per system configuration
      * @param purpose the name of the calling component / use case for logging and inspection
+     * @return the validated path under the real base, which may differ from the input path
      * @throws IOException on validation failure
      */
     public static Path validatePathForWrite(String file, List<String> allowedBasePaths, String purpose)
@@ -54,6 +57,26 @@ public final class SecureFileAccess {
             Path resolvedPath = basePath.resolve(file).normalize();
             if (resolvedPath.startsWith(basePath)) {
                 return resolvedPath;
+            }
+        }
+        for (String allowedBasePath : allowedBasePaths) {
+            Path alias = Path.of(allowedBasePath).toAbsolutePath();
+            Path prefix = filePath.startsWith(alias) ? alias : alias.normalize();
+            if (!filePath.startsWith(prefix)) {
+                continue;
+            }
+            Path basePath = alias.toRealPath();
+            try {
+                if (!Files.isSameFile(alias.normalize(), basePath)) {
+                    continue;
+                }
+            } catch (IOException e) {
+                // Normalizing a symlink followed by ".." can leave a nonexistent path.
+                continue;
+            }
+            Path mappedPath = basePath.resolve(prefix.relativize(filePath)).normalize();
+            if (mappedPath.startsWith(basePath)) {
+                return mappedPath;
             }
         }
 
@@ -98,6 +121,7 @@ public final class SecureFileAccess {
      * @param unvalidatedFile the unvalidated file, usually derived from user input or configuration
      * @param allowedBasePaths the allowed base paths for this use case as per system configuration
      * @param purpose the name of the calling component / use case for logging and inspection
+     * @param charset the charset to use, or UTF-8 if null
      * @throws IOException on validation failure
      */
     public static BufferedReader getBufferedReader(String unvalidatedFile, List<String> allowedBasePaths,
@@ -135,6 +159,25 @@ public final class SecureFileAccess {
             throws IOException {
         Path validatedFile = validatePathForWrite(unvalidatedFile, allowedBasePaths, purpose);
         return Files.newOutputStream(validatedFile);
+    }
+
+    /**
+     * Get a buffered writer after validating file path. As with {@link #getOutputStream}, new files
+     * can't use toRealPath() for link calculation so there is a trade-off allowing some symlink
+     * traversal to occur.
+     * @param unvalidatedFile the unvalidated file, usually derived from user input or configuration
+     * @param allowedBasePaths the allowed base paths for this use case as per system configuration
+     * @param purpose the name of the calling component / use case for logging and inspection
+     * @param charset the charset to use, or UTF-8 if null
+     * @throws IOException on validation failure
+     */
+    public static BufferedWriter getBufferedWriter(String unvalidatedFile, List<String> allowedBasePaths,
+            String purpose, Charset charset) throws IOException {
+        if (charset == null) {
+            charset = StandardCharsets.UTF_8;
+        }
+        Path validatedFile = validatePathForWrite(unvalidatedFile, allowedBasePaths, purpose);
+        return Files.newBufferedWriter(validatedFile, charset);
     }
 
     /**

@@ -18,14 +18,25 @@ BINDIR=`dirname $0`
 DSPACEDIR=`$BINDIR/dspace dsprop --property dspace.dir`
 HANDLEDIR=`$BINDIR/dspace dsprop --property handle.dir`
 
+# Warn if an old Handle HTTP config still uses the debug port.
+[ -r "$HANDLEDIR/config.dct" ] && awk -v RS='}' '
+  /"hdl_http_config"[[:space:]]*=[[:space:]]*[{].*"bind_port"[[:space:]]*=[[:space:]]*"8000"/ {
+    print "WARNING: " FILENAME ": HTTP port 8000 is also the Java debug port of the test image (Dockerfile.test). make-handle-config now writes 8010. Coordinate any port change with the site info registered for the prefix."
+    exit
+  }
+' "$HANDLEDIR/config.dct" >&2
+
 # Assume log directory is a subdirectory of DSPACEDIR.
 # If you want your handle server logs stored elsewhere, change this value
 LOGDIR=$DSPACEDIR/log
 
-#Allow user to specify java options through JAVA_OPTS variable
-if [ "$JAVA_OPTS" = "" ]; then
+# Unset JAVA_TOOL_OPTIONS (exported by Dockerfile.test) so that its debug port stays free for DSpace
+unset JAVA_TOOL_OPTIONS
+
+# JAVA_OPTS_HANDLE, not JAVA_OPTS: the Docker image sets JAVA_OPTS for the webapp
+if [ "$JAVA_OPTS_HANDLE" = "" ]; then
   #Default Java to use 256MB of memory
-  JAVA_OPTS=-Xmx256m
+  JAVA_OPTS_HANDLE=-Xmx256m
 fi
 
 # Remove lock file, in case the old Handle server did not shut down properly
@@ -34,7 +45,7 @@ rm -f $HANDLEDIR/txns/lock
 # Start the Handle server, with a special log4j properties file.
 # We cannot simply write to the same logs, since log4j
 # does not support more than one JVM writing to the same rolling log.
-nohup java $JAVA_OPTS -classpath `$BINDIR/dspace classpath` \
+nohup java $JAVA_OPTS_HANDLE -classpath `$BINDIR/dspace classpath` \
     -Ddspace.log.init.disable=true \
     -Dlog4j2.configurationFile=log4j2-handle-plugin.xml \
     net.handle.server.Main $HANDLEDIR \

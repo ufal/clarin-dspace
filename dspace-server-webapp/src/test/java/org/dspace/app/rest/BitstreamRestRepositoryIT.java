@@ -7,6 +7,7 @@
  */
 package org.dspace.app.rest;
 
+import static com.jayway.jsonpath.matchers.JsonPathMatchers.hasJsonPath;
 import static jakarta.servlet.http.HttpServletResponse.SC_NOT_FOUND;
 import static jakarta.servlet.http.HttpServletResponse.SC_OK;
 import static org.dspace.app.rest.matcher.MetadataMatcher.matchMetadata;
@@ -2180,8 +2181,22 @@ public class BitstreamRestRepositoryIT extends AbstractControllerIntegrationTest
                                          .build();
         }
 
+        // Anonymous users cannot access bitstreams in restricted bundles (LICENSE)
+        getClient().perform(get("/api/core/bitstreams/search/byItemHandle")
+                .param("handle", publicItem1.getHandle())
+                .param("sequence", String.valueOf(bitstream1.getSequenceID()))
+            )
+            .andExpect(status().isNoContent());
 
         getClient().perform(get("/api/core/bitstreams/search/byItemHandle")
+                .param("handle", publicItem1.getHandle())
+                .param("filename", "BitstreamName")
+            )
+            .andExpect(status().isNoContent());
+
+        // Admin users can still access bitstreams in restricted bundles
+        String adminToken = getAuthToken(admin.getEmail(), password);
+        getClient(adminToken).perform(get("/api/core/bitstreams/search/byItemHandle")
                                     .param("handle", publicItem1.getHandle())
                                     .param("sequence", String.valueOf(bitstream1.getSequenceID()))
         )
@@ -2191,7 +2206,7 @@ public class BitstreamRestRepositoryIT extends AbstractControllerIntegrationTest
                                        BitstreamMatcher.matchProperties(bitstream1)
                    ));
 
-        getClient().perform(get("/api/core/bitstreams/search/byItemHandle")
+        getClient(adminToken).perform(get("/api/core/bitstreams/search/byItemHandle")
                                     .param("handle", publicItem1.getHandle())
                                     .param("filename", "BitstreamName")
         )
@@ -2234,13 +2249,22 @@ public class BitstreamRestRepositoryIT extends AbstractControllerIntegrationTest
                                          .build();
         }
 
+        // Anonymous users cannot access bitstreams in restricted bundles (LICENSE)
 
         getClient().perform(get("/api/core/bitstreams/search/byItemHandle")
                                     .param("handle", publicItem1.getHandle())
                                     .param("sequence", String.valueOf(bitstream1.getSequenceID()))
                                     .param("filename", "WrongBitstreamName")
+            )
+            .andExpect(status().isNoContent());
 
-        )
+        // Admin users can still access bitstreams in restricted bundles
+        String adminToken = getAuthToken(admin.getEmail(), password);
+        getClient(adminToken).perform(get("/api/core/bitstreams/search/byItemHandle")
+                .param("handle", publicItem1.getHandle())
+                .param("sequence", String.valueOf(bitstream1.getSequenceID()))
+                .param("filename", "WrongBitstreamName")
+            )
                    .andExpect(status().isOk())
                    .andExpect(content().contentType(contentType))
                    .andExpect(jsonPath("$",
@@ -2505,6 +2529,15 @@ public class BitstreamRestRepositoryIT extends AbstractControllerIntegrationTest
         // Verify that only the three bitstreams were deleted and the fourth one still exists
         Assert.assertTrue(bitstreamNotFound(token, bitstream1, bitstream2, bitstream3));
         Assert.assertTrue(bitstreamExists(token, bitstream4));
+
+        // The item left without bitstreams must report local.has.files = no
+        getClient(token).perform(get("/api/core/items/" + publicItem1.getID()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", Matchers.allOf(
+                        hasJsonPath("$.id", is(publicItem1.getID().toString())),
+                        hasJsonPath("$.uuid", is(publicItem1.getID().toString())),
+                        hasJsonPath("$.type", is("item")),
+                        hasJsonPath("$.metadata", MetadataMatcher.matchMetadata("local.has.files", "no", 0)))));
     }
 
     @Test

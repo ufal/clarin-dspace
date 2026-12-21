@@ -14,6 +14,7 @@ import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -33,8 +34,10 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
@@ -55,6 +58,7 @@ import org.dspace.builder.CollectionBuilder;
 import org.dspace.builder.CommunityBuilder;
 import org.dspace.builder.ItemBuilder;
 import org.dspace.builder.RequestItemBuilder;
+import org.dspace.builder.WorkspaceItemBuilder;
 import org.dspace.content.Bitstream;
 import org.dspace.content.Collection;
 import org.dspace.content.Item;
@@ -405,6 +409,110 @@ public class RequestItemRepositoryIT
     }
 
     /**
+     * A single-file request must name a bitstream of the requested item.
+     * Naming another item's bitstream is rejected and nothing is stored.
+     *
+     * @throws Exception passed through.
+     */
+    @Test
+    public void testCreateAndReturnForeignBitstream() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Item foreignItem = ItemBuilder
+                .createItem(context, collection)
+                .withTitle("Foreign Item")
+                .build();
+        Bitstream foreignBitstream = BitstreamBuilder
+                .createBitstream(context, foreignItem, new ByteArrayInputStream(new byte[0]))
+                .withName("Foreign Bitstream")
+                .build();
+        context.restoreAuthSystemState();
+
+        RequestItemRest rir = new RequestItemRest();
+        rir.setAllfiles(false);
+        rir.setBitstreamId(foreignBitstream.getID().toString());
+        rir.setItemId(item.getID().toString());
+        rir.setRequestEmail(eperson.getEmail());
+        rir.setRequestName(eperson.getFullName());
+        rir.setRequestMessage(RequestItemBuilder.REQ_MESSAGE);
+
+        assertRequestRejected(rir, item);
+    }
+
+    /**
+     * A withdrawn item cannot be requested.
+     *
+     * @throws Exception passed through.
+     */
+    @Test
+    public void testCreateAndReturnWithdrawnItem() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Item withdrawnItem = ItemBuilder
+                .createItem(context, collection)
+                .withTitle("Withdrawn Item")
+                .withdrawn()
+                .build();
+        context.restoreAuthSystemState();
+
+        RequestItemRest rir = new RequestItemRest();
+        rir.setAllfiles(true);
+        rir.setItemId(withdrawnItem.getID().toString());
+        rir.setRequestEmail(eperson.getEmail());
+        rir.setRequestName(eperson.getFullName());
+        rir.setRequestMessage(RequestItemBuilder.REQ_MESSAGE);
+
+        assertRequestRejected(rir, withdrawnItem);
+    }
+
+    /**
+     * An item that is not archived yet (still in the workspace) cannot be requested.
+     *
+     * @throws Exception passed through.
+     */
+    @Test
+    public void testCreateAndReturnNotArchivedItem() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Item workspaceItem = WorkspaceItemBuilder
+                .createWorkspaceItem(context, collection)
+                .withTitle("Workspace Item")
+                .build()
+                .getItem();
+        context.restoreAuthSystemState();
+
+        RequestItemRest rir = new RequestItemRest();
+        rir.setAllfiles(true);
+        rir.setItemId(workspaceItem.getID().toString());
+        rir.setRequestEmail(eperson.getEmail());
+        rir.setRequestName(eperson.getFullName());
+        rir.setRequestMessage(RequestItemBuilder.REQ_MESSAGE);
+
+        assertRequestRejected(rir, workspaceItem);
+    }
+
+    /**
+     * Post the request as {@code eperson}, expect 422 and check that no request
+     * was stored for {@code requested}. Requests left by a regression are deleted,
+     * so that the builders can still remove the item.
+     */
+    private void assertRequestRejected(RequestItemRest rir, Item requested) throws Exception {
+        String authToken = getAuthToken(eperson.getEmail(), password);
+        List<String> tokens = new ArrayList<>();
+        try {
+            getClient(authToken)
+                    .perform(post(URI_ROOT)
+                            .content(mapper.writeValueAsBytes(rir))
+                            .contentType(contentType))
+                    .andExpect(status().isUnprocessableEntity());
+        } finally {
+            requestItemService.findByItem(context, requested)
+                    .forEachRemaining(request -> tokens.add(request.getToken()));
+            for (String token : tokens) {
+                RequestItemBuilder.deleteRequestItem(token);
+            }
+        }
+        assertEquals("No request may be stored", List.of(), tokens);
+    }
+
+    /**
      * Verify that Spring Security's CSRF protection is working as we expect.
      * We must test this using a simple non-GET request, as CSRF Tokens are not
      * validated in a GET request.
@@ -539,6 +647,34 @@ public class RequestItemRepositoryIT
         assertThat("decision_date must be within a minute of now",
                    foundRequest.getDecision_date().atZone(ZoneOffset.UTC).toLocalDateTime(),
                    LocalDateTimeMatchers.within(1, ChronoUnit.MINUTES, LocalDateTime.now()));
+    }
+
+    @Test
+    public void approvalWithBitstreamOfAnotherItemIsNotRecorded() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Item otherItem;
+        try {
+            otherItem = ItemBuilder.createItem(context, collection).withTitle("Other item").build();
+        } finally {
+            context.restoreAuthSystemState();
+        }
+        RequestItem request = RequestItemBuilder.createRequestItem(context, otherItem, bitstream)
+                .withAllFiles(false)
+                .build();
+        String content = mapper.writeValueAsString(Map.of(
+                "acceptRequest", true,
+                "subject", "Request accepted",
+                "responseMessage", "Request accepted",
+                "suggestOpenAccess", false));
+
+        getClient().perform(put(URI_ROOT + '/' + request.getToken())
+                .contentType(contentType)
+                .content(content))
+                .andExpect(status().is5xxServerError());
+
+        RequestItem reloaded = context.reloadEntity(request);
+        assertNull(reloaded.getDecision_date());
+        assertFalse(reloaded.isAccept_request());
     }
 
     @Test

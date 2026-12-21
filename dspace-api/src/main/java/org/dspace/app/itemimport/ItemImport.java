@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
@@ -40,6 +41,7 @@ import org.dspace.eperson.service.EPersonService;
 import org.dspace.handle.factory.HandleServiceFactory;
 import org.dspace.handle.service.HandleService;
 import org.dspace.scripts.DSpaceRunnable;
+import org.dspace.storage.secure.SecureFileAccess;
 import org.dspace.utils.DSpace;
 
 /**
@@ -211,6 +213,7 @@ public class ItemImport extends DSpaceRunnable<ItemImportScriptConfiguration> {
         // start
         ItemImportService itemImportService = ItemImportServiceFactory.getInstance()
                 .getItemImportService();
+        String extractedDir = null;
         try {
             itemImportService.setTest(isTest);
             itemImportService.setExcludeContent(isExcludeContent);
@@ -224,6 +227,7 @@ public class ItemImport extends DSpaceRunnable<ItemImportScriptConfiguration> {
                 context.turnOffAuthorisationSystem();
 
                 readZip(context, itemImportService);
+                extractedDir = sourcedir;
 
                 process(context, itemImportService, mycollections);
 
@@ -241,8 +245,8 @@ public class ItemImport extends DSpaceRunnable<ItemImportScriptConfiguration> {
         } finally {
             if (zip) {
                 // if zip file was valid then clean sourcedir
-                if (zipvalid && sourcedir != null && new File(sourcedir).exists()) {
-                    FileUtils.deleteDirectory(new File(sourcedir));
+                if (zipvalid && extractedDir != null && new File(extractedDir).exists()) {
+                    FileUtils.deleteDirectory(new File(extractedDir));
                 }
 
                 // clean workdir
@@ -352,8 +356,16 @@ public class ItemImport extends DSpaceRunnable<ItemImportScriptConfiguration> {
                     validateZip(validationFileStream.get());
                 }
 
-                workFile = new File(itemImportService.getTempWorkDir() + File.separator
-                        + zipfilename + "-" + context.getCurrentUser().getID());
+                String workDir = itemImportService.getTempWorkDir();
+
+                // zipfilename is user controlled (via -z or -u param). So, we must validate the expected
+                // file path using SecureFileAccess to protect against path traversal attacks.
+                String fileName = zipfilename + "-" + context.getCurrentUser().getID();
+                String fileAbsolutePath = SecureFileAccess.calculateAbsolutePathUsingBaseDir(fileName, workDir);
+                Path validatedFilePath = SecureFileAccess.validatePathForWrite(fileAbsolutePath, List.of(workDir),
+                                                                               "ItemImport zip validation");
+
+                workFile = validatedFilePath.toFile();
                 FileUtils.copyInputStreamToFile(optionalFileStream.get(), workFile);
             } else {
                 throw new IllegalArgumentException(

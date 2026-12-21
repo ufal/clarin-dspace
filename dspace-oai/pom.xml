@@ -15,7 +15,7 @@
     <properties>
         <!-- This is the path to the root [dspace-src] directory. -->
         <root.basedir>${basedir}/..</root.basedir>
-        <xoai.version>3.4.1</xoai.version>
+        <xoai.version>3.4.2</xoai.version>
     </properties>
 
     <build>
@@ -28,6 +28,8 @@
                         <!-- Ignore license header requirements on CSS/images/HTML/XSL -->
                         <exclude>src/main/resources/**</exclude>
                         <exclude>**/*.xsl</exclude>
+                        <!-- Preserve upstream schema content and notices. -->
+                        <exclude>src/test/resources/cmdi/*.xsd</exclude>
                     </excludes>
                 </configuration>
             </plugin>

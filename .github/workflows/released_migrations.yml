@@ -1,0 +1,32 @@
+# Fail a PR that renames, changes or deletes a database migration that is already on its base branch.
+# Why: see dspace-api/src/main/resources/org/dspace/storage/rdbms/sqlmigration/postgres/README.md
+name: Released migrations
+
+# No "paths" filter: on a very large PR GitHub does not check every file against it
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check released migrations
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout codebase
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Compare migrations with the base branch
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          changed=$(git diff --name-status --find-renames --diff-filter=a "$BASE...$HEAD" -- \
+            'dspace-api/src/main/resources/org/dspace/storage/rdbms/sqlmigration/**/V*.sql')
+          if [ -n "$changed" ]; then
+            echo "::error::A released migration was renamed (R), changed (M) or deleted (D). Add a new migration instead."
+            echo "$changed"
+            exit 1
+          fi

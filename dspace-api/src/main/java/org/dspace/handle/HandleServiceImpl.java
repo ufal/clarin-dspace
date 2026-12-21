@@ -7,21 +7,33 @@
  */
 package org.dspace.handle;
 
+import static org.dspace.content.InstallItemServiceImpl.SET_OWNING_COLLECTION_EVENT_DETAIL;
+
+import java.io.IOException;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.LinkedList;
 import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.collections4.ListUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.dspace.api.DSpaceApi;
+import org.dspace.content.Community;
 import org.dspace.content.DSpaceObject;
+import org.dspace.content.Item;
 import org.dspace.content.service.SiteService;
+import org.dspace.content.service.clarin.ClarinItemService;
 import org.dspace.core.Constants;
 import org.dspace.core.Context;
+import org.dspace.event.Event;
 import org.dspace.handle.dao.HandleDAO;
 import org.dspace.handle.service.HandleService;
 import org.dspace.services.ConfigurationService;
@@ -54,6 +66,9 @@ public class HandleServiceImpl implements HandleService {
     protected HandleDAO handleDAO;
 
     @Autowired(required = true)
+    protected ClarinItemService clarinItemService;
+
+    @Autowired(required = true)
     protected ConfigurationService configurationService;
 
     @Autowired
@@ -62,9 +77,18 @@ public class HandleServiceImpl implements HandleService {
     private static final Pattern[] IDENTIFIER_PATTERNS = {
         Pattern.compile("^hdl:(.*)$"),
         Pattern.compile("^info:hdl/(.*)$"),
-        Pattern.compile("^https?://hdl\\.handle\\.net/(.*)$"),
-        Pattern.compile("^https?://.+/handle/(.*)$")
+        Pattern.compile("^https?://hdl\\.handle\\.net/(.*)$")
     };
+
+    /**
+     * Path segment separating a repository base URL from the handle it resolves.
+     */
+    private static final String HANDLE_URL_SEGMENT = "/handle/";
+
+    /**
+     * The characters that "." in a regular expression never matches.
+     */
+    private static final Pattern LINE_TERMINATOR = Pattern.compile("[\\n\\r\\u0085\\u2028\\u2029]");
 
     /**
      * Public Constructor
@@ -139,7 +163,7 @@ public class HandleServiceImpl implements HandleService {
     public String createHandle(Context context, DSpaceObject dso)
         throws SQLException {
         Handle handle = handleDAO.create(context, new Handle());
-        String handleId = createId(context);
+        String handleId = createId(context, dso);
 
         handle.setHandle(handleId);
         handle.setDSpaceObject(dso);
@@ -391,6 +415,11 @@ public class HandleServiceImpl implements HandleService {
             }
         }
 
+        String handleFromUrl = parseHandleFromUrl(identifier);
+        if (handleFromUrl != null) {
+            return handleFromUrl;
+        }
+
         // Check additional prefixes supported in the config file
         String[] additionalPrefixes = getAdditionalPrefixes();
         for (String additionalPrefix : additionalPrefixes) {
@@ -403,8 +432,153 @@ public class HandleServiceImpl implements HandleService {
         return null;
     }
 
+    /**
+     * Extract the handle from a <code>http(s)://&lt;base&gt;/handle/&lt;handle&gt;</code> URL.
+     * <p>
+     * This replaces the pattern <code>^https?://.+/handle/(.*)$</code>. The unbounded
+     * <code>.+</code> preceding a literal that <code>.</code> can itself match allowed a crafted
+     * identifier to drive matching into quadratic time (CodeQL
+     * <code>java/polynomial-redos</code>). Because <code>.+</code> was greedy it selected the
+     * last <code>/handle/</code> segment, which is what scanning backwards does here, in linear
+     * time.
+     *
+     * @param identifier the identifier to parse
+     * @return the handle, or null if the identifier is not a handle URL
+     */
+    protected String parseHandleFromUrl(String identifier) {
+        int baseStart;
+        if (identifier.startsWith("http://")) {
+            baseStart = "http://".length();
+        } else if (identifier.startsWith("https://")) {
+            baseStart = "https://".length();
+        } else {
+            return null;
+        }
+
+        // neither ".+" nor ".*" in the replaced pattern matched a line terminator. Rejecting such
+        // identifiers up front is also what removes the backtracking: it was a trailing line
+        // terminator that forced the greedy ".+" to retry every "/handle/" segment in turn.
+        if (LINE_TERMINATOR.matcher(identifier).find()) {
+            return null;
+        }
+
+        int segmentStart = identifier.lastIndexOf(HANDLE_URL_SEGMENT);
+        // ".+" required at least one character between the scheme and "/handle/"
+        if (segmentStart < baseStart + 1) {
+            return null;
+        }
+
+        return identifier.substring(segmentStart + HANDLE_URL_SEGMENT.length());
+    }
+
     @Override
     public String[] getAdditionalPrefixes() {
         return configurationService.getArrayProperty("handle.additional.prefixes");
+    }
+
+    protected String createId(Context context, DSpaceObject dso) throws SQLException {
+        // Get configured prefix
+        String handlePrefix = getPrefix();
+
+        // Get next available suffix (as a Long, since DSpace uses an incrementing sequence)
+        Long handleSuffix = handleDAO.getNextHandleSuffix(context);
+
+        String createdId = handlePrefix + (handlePrefix.endsWith("/") ? "" : "/") + handleSuffix.toString();
+        if (!(dso instanceof Item)) {
+            //create handle for another type of dspace objects
+            return createdId;
+        }
+        Community owningCommunity = getOwningCommunity(context, dso);
+        UUID owningCommunityId = Objects.isNull(owningCommunity) ? null : owningCommunity.getID();
+
+        // add subprefix for item handle
+        PIDCommunityConfiguration pidCommunityConfiguration = PIDConfiguration
+                .getPIDCommunityConfiguration(owningCommunityId);
+
+        if (Objects.isNull(pidCommunityConfiguration)) {
+            return createdId;
+        }
+
+        //Which type is pis community configuration?
+        if (pidCommunityConfiguration.isEpic()) {
+            String handleId;
+            StringBuffer suffix = new StringBuffer();
+            String handleSubprefix = pidCommunityConfiguration.getSubprefix();
+            if (Objects.nonNull(handleSubprefix) && !handleSubprefix.isEmpty()) {
+                suffix.append(handleSubprefix).append("-");
+            }
+            suffix.append(handleSuffix);
+            String prefix = pidCommunityConfiguration.getPrefix();
+            try {
+                handleId = DSpaceApi.handle_HandleManager_createId(log, handleSuffix, prefix, suffix.toString());
+                // if the handle created successfully register the final handle
+                DSpaceApi
+                        .handle_HandleManager_registerFinalHandleURL(log, handleId, dso);
+            } catch (IOException e) {
+                throw new IllegalStateException(
+                        "External PID service is not working. Please contact the administrator. "
+                                + "Internal message: [" + e.toString() + "]");
+            }
+            return handleId;
+        } else if (pidCommunityConfiguration.isLocal()) {
+            String prefix = pidCommunityConfiguration.getPrefix();
+            String handleSubprefix = pidCommunityConfiguration.getSubprefix();
+            String validatedPrefix = prefix + (handlePrefix.endsWith("/") ? "" : "/");
+            if (StringUtils.isEmpty(handleSubprefix)) {
+                // E.g., 13654/5553
+                return validatedPrefix + handleSuffix.toString();
+            }
+            // E.g., 13645/1-5553
+            return validatedPrefix + handleSubprefix + "-" + handleSuffix.toString();
+        } else {
+            throw new IllegalStateException("Unsupported PID type: "
+                    + pidCommunityConfiguration.getType());
+        }
+    }
+
+    /**
+     * CLARIN: resolve the owning community of a DSpaceObject, used to choose the per-community
+     * PID prefix/subprefix in createId(Context, DSpaceObject). During item install the handle is
+     * minted before setOwningCollection persists the collection, so the owning collection is taken
+     * from the transient "set owning collection" event published by WorkspaceItemServiceImpl
+     * (InstallItemServiceImpl.SET_OWNING_COLLECTION_EVENT_DETAIL); otherwise it falls back to the
+     * persisted owning collection. If neither is available createId(...) uses the default handle.prefix.
+     */
+    private Community getOwningCommunity(Context context, DSpaceObject dso) throws SQLException {
+        // The owning collection UUID may be stored as a transient event in the context (set at submission
+        // time, before the collection is persisted on the item).
+        Event setOwningCollectionEvent = getClarinSetOwningCollectionEvent(context);
+
+        String detail = Objects.isNull(setOwningCollectionEvent) ? "" : setOwningCollectionEvent.getDetail();
+        if (StringUtils.isNotBlank(detail)) {
+            int searchingCharIndex = detail.indexOf(":");
+            detail = detail.substring(searchingCharIndex + 1);
+            return clarinItemService.getOwningCommunity(context, UUID.fromString(detail));
+        }
+
+        return clarinItemService.getOwningCommunity(context, dso);
+    }
+
+    /**
+     * The context holds a list of events; fetch (and consume) the one carrying the owning-collection UUID
+     * published at submission time, identified by its special detail prefix.
+     *
+     * @param context DSpace context
+     * @return the "set owning collection" event, or null if none is present
+     */
+    private Event getClarinSetOwningCollectionEvent(Context context) {
+        int index = -1;
+        LinkedList<Event> allEvents = context.getEvents();
+        for (Event event : ListUtils.emptyIfNull(allEvents)) {
+            index++;
+            if (StringUtils.isBlank(event.getDetail())) {
+                continue;
+            }
+            if (event.getDetail().startsWith(SET_OWNING_COLLECTION_EVENT_DETAIL)) {
+                context.getEvents().remove(index);
+                return event;
+            }
+        }
+        return null;
     }
 }

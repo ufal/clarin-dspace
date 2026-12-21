@@ -26,9 +26,15 @@ import java.io.Serializable;
 import java.io.UnsupportedEncodingException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.net.IDN;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.net.URLDecoder;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyManagementException;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -36,6 +42,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -43,6 +50,16 @@ import java.util.Scanner;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
 
 import jakarta.annotation.Nullable;
 import jakarta.servlet.ServletRequest;
@@ -78,9 +95,11 @@ import org.dspace.app.rest.repository.LinkRestRepository;
 import org.dspace.app.rest.repository.ReloadableEntityObjectRepository;
 import org.dspace.content.BitstreamFormat;
 import org.dspace.content.DSpaceObject;
+import org.dspace.content.Item;
 import org.dspace.content.service.BitstreamFormatService;
 import org.dspace.content.service.DSpaceObjectService;
 import org.dspace.core.Context;
+import org.dspace.handle.HandlePlugin;
 import org.dspace.services.ConfigurationService;
 import org.dspace.services.RequestService;
 import org.dspace.services.factory.DSpaceServicesFactory;
@@ -108,6 +127,12 @@ import org.springframework.web.multipart.MultipartFile;
  */
 @Component
 public class Utils {
+
+    /**
+     * An absolute http(s) URL with no user info and no backslash in the host part.
+     */
+    private static final Pattern PLAIN_HTTP_URL =
+            Pattern.compile("(?i)https?://[^/?#@\\\\]+([/?#].*)?", Pattern.DOTALL);
 
     private static final Logger log = LogManager.getLogger(Utils.class);
 
@@ -1084,4 +1109,212 @@ public class Utils {
             context.restoreAuthSystemState();
         }
     }
+
+    /**
+     * Disables SSL certificate validation for the given connection
+     *
+     * @param connection
+     */
+    public static void disableCertificateValidation(HttpsURLConnection connection) {
+        try {
+            // Create a TrustManager that trusts all certificates
+            TrustManager[] trustAllCerts = { new X509TrustManager() {
+                public java.security.cert.X509Certificate[] getAcceptedIssuers() {
+                    return null;
+                }
+
+                public void checkClientTrusted(java.security.cert.X509Certificate[] certs, String authType) {
+                }
+
+                public void checkServerTrusted(java.security.cert.X509Certificate[] certs, String authType) {
+                } }
+            };
+
+            // Install the TrustManager
+            SSLContext sslContext = SSLContext.getInstance("SSL");
+            sslContext.init(null, trustAllCerts, new SecureRandom());
+            connection.setSSLSocketFactory(sslContext.getSocketFactory());
+
+            // Set a HostnameVerifier that accepts all hostnames
+            connection.setHostnameVerifier((hostname, session) -> true);
+
+        } catch (NoSuchAlgorithmException | KeyManagementException e) {
+            throw new RuntimeException("Error disabling SSL certificate validation", e);
+        }
+    }
+
+    /**
+     * Check a URL that a login endpoint redirects to after the login. It must be an absolute http(s) URL and its
+     * host must be the host of dspace.server.url or of one of the rest.cors.allowed-origins.
+     * User info and a backslash are rejected in the host part, because java.net.URL and the browsers read a
+     * different host from such URLs, e.g. http://evil.org\@trusted.org/ goes to evil.org in a browser.
+     *
+     * @param redirectUrl the redirect URL from the request
+     * @param configurationService the DSpace configuration service
+     * @return true if the user can be redirected to this URL
+     */
+    public static boolean isTrustedRedirectUrl(String redirectUrl, ConfigurationService configurationService) {
+        if (redirectUrl == null || !PLAIN_HTTP_URL.matcher(redirectUrl).matches()) {
+            return false;
+        }
+        String redirectHostName = getAsciiHostName(redirectUrl);
+        if (redirectHostName == null) {
+            return false;
+        }
+        List<String> trustedUrls = new ArrayList<>();
+        trustedUrls.add(configurationService.getProperty("dspace.server.url"));
+        trustedUrls.addAll(Arrays.asList(configurationService.getArrayProperty("rest.cors.allowed-origins")));
+        return trustedUrls.stream().map(Utils::getAsciiHostName).anyMatch(redirectHostName::equals);
+    }
+
+    /**
+     * The host name of the URL in its lower case ASCII (punycode) form, or null. An ignore-case compare of
+     * Unicode host names takes the dotless and the dotted i for i, while a browser goes to a different host.
+     */
+    private static String getAsciiHostName(String url) {
+        String hostName = org.dspace.core.Utils.getHostName(url);
+        if (hostName == null) {
+            return null;
+        }
+        try {
+            return IDN.toASCII(hostName).toLowerCase(Locale.ROOT);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Function to encode only non-ASCII characters
+     */
+    public static String encodeNonAsciiCharacters(String input) {
+        StringBuilder result = new StringBuilder();
+        for (char ch : input.toCharArray()) {
+            if (!StringUtils.isAsciiPrintable(String.valueOf(ch))) { // Use Apache Commons method
+                result.append(URLEncoder.encode(String.valueOf(ch), StandardCharsets.UTF_8));
+            } else {
+                result.append(ch); // Leave ASCII characters intact
+            }
+        }
+        return result.toString();
+    }
+
+    /**
+     * Update the solr DiscoverQuery because in some cases it won't search properly numbers and characters together.
+     * @param searchValue searching value
+     * @param searchField it could be special solr index or metadata field
+     * @return updated DiscoverQuery
+     */
+    public static String normalizeDiscoverQuery(String searchValue,
+                                                       String searchField) {
+        // regex if searchValue consist of numbers and characters
+        // \d - digit
+        String regexNumber = "(.)*(\\d)(.)*";
+        // \D - non digit
+        String regexString = "(.)*(\\D)(.)*";
+        Pattern patternNumber = Pattern.compile(regexNumber);
+        Pattern patternString = Pattern.compile(regexString);
+        // if the searchValue is mixed with numbers and characters the Solr ignore numbers by default
+        // divide the characters and numbers from searchValue to the separate queries and from separate queries
+        // create one complex query
+        if (patternNumber.matcher(searchValue).matches() && patternString.matcher(searchValue).matches()) {
+            List<String> characterList = extractCharacterListFromString(searchValue);
+            List<String> numberList = extractNumberListFromString(searchValue);
+            return composeQueryWithNumbersAndChars(searchField, characterList, numberList);
+        }
+        return null;
+    }
+
+    /**
+     * From searchValue get all number values which are separated by the number to the List of Strings.
+     * @param searchValue e.g. 'my1Search2'
+     * @return e.g. [1, 2]
+     */
+    private static List<String> extractNumberListFromString(String searchValue) {
+        List<String> numberList = new ArrayList<>();
+
+        // get numbers from searchValue as List
+        Pattern numberRegex = Pattern.compile("-?\\d+");
+        Matcher numberMatcher = numberRegex.matcher(searchValue);
+        while (numberMatcher.find()) {
+            numberList.add(numberMatcher.group());
+        }
+
+        return numberList;
+    }
+
+    /**
+     * From searchValue get all String values which are separated by the number to the List of Strings.
+     * @param searchValue e.g. 'my1Search2'
+     * @return e.g. [my, Search]
+     */
+    private static List<String> extractCharacterListFromString(String searchValue) {
+        List<String> characterList = null;
+        // get characters from searchValue as List
+        searchValue = searchValue.replaceAll("[0-9]", " ");
+        characterList = new LinkedList<>(Arrays.asList(searchValue.split(" ")));
+        // remove empty characters from the characterList
+        characterList.removeIf(characters -> characters == null || "".equals(characters));
+
+        return characterList;
+    }
+
+    /**
+     * From list of String and list of Numbers create a query for the SolrQuery.
+     * @param metadataField e.g. `dc.contributor.author`
+     * @param characterList e.g. [my, Search]
+     * @param numberList e.g. [1, 2]
+     * @return "dc.contributor.author:*my* AND dc.contributor.author:*Search* AND dc.contributor.author:*1* AND ..."
+     */
+    private static String composeQueryWithNumbersAndChars(String metadataField, List<String> characterList,
+                                                          List<String> numberList) {
+        addQueryTemplateToList(metadataField, characterList);
+        addQueryTemplateToList(metadataField, numberList);
+
+        String joinedChars = String.join(" AND ", characterList);
+        String joinedNumbers = String.join(" AND ", numberList);
+        return joinedChars + " AND " + joinedNumbers;
+
+    }
+
+    /**
+     * Add SolrQuery template to the every item of the List
+     * @param metadataField e.g. `dc.contributor.author`
+     * @param stringList could be List of String or List of Numbers which are in the String format because of Solr
+     *                   e.g. [my, Search]
+     * @return [dc.contributor.author:*my*, dc.contributor.author:*Search*]
+     */
+    private static List<String> addQueryTemplateToList(String metadataField, List<String> stringList) {
+        String template = metadataField + ":" + "*" + " " + "*";
+
+        AtomicInteger index = new AtomicInteger();
+        stringList.forEach(characters -> {
+            String queryString = template.replaceAll(" ", characters);
+            stringList.set(index.getAndIncrement(), queryString);
+        });
+        return stringList;
+    }
+
+    /**
+     * Filter unique values from the list and return list with unique values
+     * @return List with unique values
+     */
+    public static <T> Predicate<T> distinctByKey(Function<? super T, Object> keyExtractor) {
+        Map<Object, Boolean> map = new ConcurrentHashMap<>();
+        return t -> map.putIfAbsent(keyExtractor.apply(t), Boolean.TRUE) == null;
+    }
+
+    /**
+     * Get the formatted canonical handle URL without the protocol (http:// or https://).
+     * This is used to create a clean URL for the export formats.
+     */
+    public static String getCanonicalHandleUrlNoProtocol(Item item) {
+        String itemHandle = item.getHandle();
+        if (StringUtils.isBlank(itemHandle)) {
+            return "";
+        }
+        String canonicalHandleUrl = HandlePlugin.getCanonicalHandlePrefix() + itemHandle;
+        // Remove protocol (http:// or https://) if present
+        return canonicalHandleUrl.replaceFirst("^https?://", "");
+    }
+
 }

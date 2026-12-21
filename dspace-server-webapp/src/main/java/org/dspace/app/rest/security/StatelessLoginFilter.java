@@ -8,6 +8,8 @@
 package org.dspace.app.rest.security;
 
 import java.io.IOException;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 
 import jakarta.servlet.FilterChain;
@@ -20,6 +22,7 @@ import org.dspace.app.rest.utils.ContextUtil;
 import org.dspace.core.Context;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.web.authentication.AbstractAuthenticationProcessingFilter;
@@ -80,6 +83,9 @@ public class StatelessLoginFilter extends AbstractAuthenticationProcessingFilter
     public Authentication attemptAuthentication(HttpServletRequest req,
                                                 HttpServletResponse res) throws AuthenticationException {
 
+        if (hasQueryParameter(req, "user") || hasQueryParameter(req, "password")) {
+            throw new BadCredentialsException("Send the user and password in the request body, not in the URL.");
+        }
         String user = req.getParameter("user");
         String password = req.getParameter("password");
 
@@ -87,6 +93,26 @@ public class StatelessLoginFilter extends AbstractAuthenticationProcessingFilter
         // NOTE: This method will check if the user was already authenticated by StatelessAuthenticationFilter,
         // and, if so, just refresh their token.
         return authenticationManager.authenticate(new DSpaceAuthentication(user, password));
+    }
+
+    /**
+     * True if the URL query string, not the request body, has a parameter with this name.
+     */
+    private static boolean hasQueryParameter(HttpServletRequest req, String name) {
+        String query = req.getQueryString();
+        if (query == null) {
+            return false;
+        }
+        for (String param : query.split("&")) {
+            try {
+                if (name.equals(URLDecoder.decode(param.split("=", 2)[0], StandardCharsets.UTF_8))) {
+                    return true;
+                }
+            } catch (IllegalArgumentException e) {
+                log.debug("Malformed query parameter name in a login request");
+            }
+        }
+        return false;
     }
 
     /**

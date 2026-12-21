@@ -8,6 +8,7 @@
 package org.dspace.app.rest.converter;
 
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Objects;
@@ -17,11 +18,14 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
 import org.dspace.app.rest.model.ItemRest;
 import org.dspace.app.rest.model.MetadataValueList;
+import org.dspace.app.rest.model.MetadataValueRest;
 import org.dspace.app.rest.projection.Projection;
+import org.dspace.app.rest.utils.ContextUtil;
 import org.dspace.content.Item;
 import org.dspace.content.MetadataField;
 import org.dspace.content.MetadataValue;
 import org.dspace.content.service.ItemService;
+import org.dspace.content.service.clarin.ClarinItemService;
 import org.dspace.core.Context;
 import org.dspace.discovery.IndexableObject;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -41,7 +45,12 @@ public class ItemConverter
     @Autowired
     private ItemService itemService;
 
+    @Autowired
+    private ClarinItemService clarinItemService;
+
     private static final Logger log = org.apache.logging.log4j.LogManager.getLogger(ItemConverter.class);
+    private static final List<String> TOMBSTONE_METADATA = List.of("dc.title", "dc.contributor.author",
+            "dc.contributor.other", "local.withdrawn.reason", "dc.relation.isreplacedby");
 
     @Override
     public ItemRest convert(Item obj, Projection projection) {
@@ -57,7 +66,39 @@ public class ItemConverter
             item.setEntityType(entityTypes.get(0).getValue());
         }
 
+        // Override dc.date.issued on the REST DTO with the value derived from
+        // local.approximateDate.issued. Display-only: it does not modify the entity or the database.
+        overrideDateIssuedFromApproximateDate(obj, item);
+
         return item;
+    }
+
+    /**
+     * If the item has a {@code local.approximateDate.issued} value, override {@code dc.date.issued}
+     * on the REST DTO using {@link ClarinItemService#deriveDateIssuedFromApproximateDate(Item)}.
+     * Display-only (no database writes); skipped when {@code dc.date.issued} is hidden.
+     */
+    private void overrideDateIssuedFromApproximateDate(Item source, ItemRest target) {
+        String derivedValue = clarinItemService.deriveDateIssuedFromApproximateDate(source);
+        if (derivedValue == null) {
+            return;
+        }
+
+        Context context = ContextUtil.obtainCurrentRequestContext();
+        try {
+            if (showsTombstone(context, source)
+                    || metadataExposureService.isHidden(context, "dc", "date", "issued", source)) {
+                return;
+            }
+        } catch (SQLException e) {
+            log.error("Error checking metadata visibility for dc.date.issued", e);
+            return;
+        }
+
+        MetadataValueRest dateRest = new MetadataValueRest(derivedValue);
+        dateRest.setConfidence(-1);
+        // MetadataRest#put normalizes place and keeps Arrays.asList semantics consistent with other fields
+        target.getMetadata().put("dc.date.issued", dateRest);
     }
 
     /**
@@ -77,10 +118,12 @@ public class ItemConverter
         List<MetadataValue> fullList = itemService.getMetadata(obj, Item.ANY, Item.ANY, Item.ANY, Item.ANY, true);
         List<MetadataValue> returnList = new LinkedList<>();
         try {
-            if (obj.isWithdrawn() && (Objects.isNull(context) ||
-                                      Objects.isNull(context.getCurrentUser()) ||
-                !authorizeService.isAdmin(context, obj))) {
-                return new MetadataValueList(List.of());
+            if (showsTombstone(context, obj)) {
+                List<MetadataValue> tombstone = new ArrayList<>();
+                for (String field : TOMBSTONE_METADATA) {
+                    tombstone.addAll(itemService.getMetadataByMetadataString(obj, field));
+                }
+                return new MetadataValueList(tombstone);
             }
             if (context != null && (authorizeService.isAdmin(context) || itemService.canEdit(context, obj))) {
                 return new MetadataValueList(fullList);
@@ -90,7 +133,7 @@ public class ItemConverter
                 if (!metadataExposureService
                         .isHidden(context, metadataField.getMetadataSchema().getName(),
                                   metadataField.getElement(),
-                                  metadataField.getQualifier())) {
+                                  metadataField.getQualifier(), obj)) {
                     returnList.add(mv);
                 }
             }
@@ -98,6 +141,14 @@ public class ItemConverter
             log.error("Error filtering item metadata based on permissions", e);
         }
         return new MetadataValueList(returnList);
+    }
+
+    /**
+     * A withdrawn item shows only what its tombstone page needs, except to an administrator of the item.
+     */
+    private boolean showsTombstone(Context context, Item item) throws SQLException {
+        return item.isWithdrawn() && (Objects.isNull(context) || Objects.isNull(context.getCurrentUser())
+                || !authorizeService.isAdmin(context, item));
     }
 
     @Override

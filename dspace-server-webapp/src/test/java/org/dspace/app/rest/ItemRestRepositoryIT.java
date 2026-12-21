@@ -41,6 +41,7 @@ import java.io.InputStream;
 import java.sql.SQLException;
 import java.time.Period;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -110,6 +111,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.MvcResult;
 
 public class ItemRestRepositoryIT extends AbstractControllerIntegrationTest {
+
+    private static final List<String> TOMBSTONE_METADATA = List.of("dc.title", "dc.contributor.author",
+            "dc.contributor.other", "local.withdrawn.reason", "dc.relation.isreplacedby");
 
     @Autowired
     private VersioningService versioningService;
@@ -480,13 +484,13 @@ public class ItemRestRepositoryIT extends AbstractControllerIntegrationTest {
         getClient(collectionAdmintoken).perform(get("/api/core/items/" + administeredItem.getID())
                 .param("projection", "full"))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.metadata").isNotEmpty());
+            .andExpect(jsonPath("$.metadata['dc.subject'][0].value", is("ExtraEntry")));
 
-        // No metadata is retrieved since user is not administering the item's collection
+        // Only the tombstone metadata are retrieved since user is not administering the item's collection
         getClient().perform(get("/api/core/items/" + nonAdministeredItem.getID())
             .param("projection", "full"))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.metadata").isEmpty());
+            .andExpect(jsonPath("$.metadata.keys()", Matchers.everyItem(Matchers.in(TOMBSTONE_METADATA))));
 
 
     }
@@ -2504,7 +2508,8 @@ public class ItemRestRepositoryIT extends AbstractControllerIntegrationTest {
         context.restoreAuthSystemState();
         String token = getAuthToken(asUser.getEmail(), password);
 
-        new MetadataPatchSuite(mapper).runWith(getClient(token), "/api/core/items/" + item.getID(), expectedStatus);
+        new MetadataPatchSuite(mapper, "item-metadata-patch-suite.json").runWith(getClient(token),
+                "/api/core/items/" + item.getID(), expectedStatus);
     }
 
     /**
@@ -4151,6 +4156,37 @@ public class ItemRestRepositoryIT extends AbstractControllerIntegrationTest {
         context.restoreAuthSystemState();
     }
 
+    /**
+     * Only an administrator sees all metadata of a withdrawn item. Others get what the tombstone page shows.
+     */
+    @Test
+    public void withdrawnItemShowsOnlyTheTombstoneMetadata() throws Exception {
+        context.turnOffAuthorisationSystem();
+        parentCommunity = CommunityBuilder.createCommunity(context).build();
+        Collection collection = CollectionBuilder.createCollection(context, parentCommunity).build();
+        Item item = ItemBuilder.createItem(context, collection)
+                               .withTitle("Withdrawn item")
+                               .withAuthor("Doe, John")
+                               .withSubject("Subject")
+                               .withMetadata("local", "withdrawn", "reason", "Wrong data")
+                               .withMetadata("dc", "relation", "isreplacedby", "http://hdl.handle.net/123/456")
+                               .withMetadata("local", "approximateDate", "issued", "2020")
+                               .withdrawn()
+                               .build();
+        context.restoreAuthSystemState();
+
+        for (String token : Arrays.asList(null, getAuthToken(eperson.getEmail(), password))) {
+            getClient(token).perform(get("/api/core/items/" + item.getID()))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.metadata.keys()", Matchers.containsInAnyOrder("dc.title",
+                                    "dc.contributor.author", "local.withdrawn.reason", "dc.relation.isreplacedby")));
+        }
+        getClient(getAuthToken(admin.getEmail(), password)).perform(get("/api/core/items/" + item.getID()))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.metadata['dc.subject'][0].value", is("Subject")))
+                        .andExpect(jsonPath("$.metadata['dc.date.issued'][0].value", is("2020")));
+    }
+
     @Test
     public void findWithdrawnItemTest() throws Exception {
         context.turnOffAuthorisationSystem();
@@ -4234,7 +4270,7 @@ public class ItemRestRepositoryIT extends AbstractControllerIntegrationTest {
                  .andExpect(jsonPath("$.uuid", Matchers.is(item.getID().toString())))
                  .andExpect(jsonPath("$.name", Matchers.is(item.getName())))
                  .andExpect(jsonPath("$.handle", Matchers.is(item.getHandle())))
-                 .andExpect(jsonPath("$.metadata").isEmpty())
+                 .andExpect(jsonPath("$.metadata.keys()", Matchers.everyItem(Matchers.in(TOMBSTONE_METADATA))))
                  .andExpect(jsonPath("$.withdrawn", Matchers.is(true)))
                  .andExpect(jsonPath("$.inArchive", Matchers.is(false)))
                  .andExpect(jsonPath("$._links.self.href",
@@ -4267,7 +4303,7 @@ public class ItemRestRepositoryIT extends AbstractControllerIntegrationTest {
                    .andExpect(jsonPath("$.uuid", Matchers.is(item.getID().toString())))
                    .andExpect(jsonPath("$.name", Matchers.is(item.getName())))
                    .andExpect(jsonPath("$.handle", Matchers.is(item.getHandle())))
-                   .andExpect(jsonPath("$.metadata").isEmpty())
+                   .andExpect(jsonPath("$.metadata.keys()", Matchers.everyItem(Matchers.in(TOMBSTONE_METADATA))))
                    .andExpect(jsonPath("$.withdrawn", Matchers.is(true)))
                    .andExpect(jsonPath("$.inArchive", Matchers.is(false)))
                    .andExpect(jsonPath("$._links.self.href",
@@ -5348,4 +5384,239 @@ public class ItemRestRepositoryIT extends AbstractControllerIntegrationTest {
 
     }
 
+
+    @Test
+    public void submitterShouldSeeLocalNoteMetadata() throws Exception {
+        // Admin - should see `local.submission.note` and `dc.description.provenance`
+        // Submitter - should see `local.submission.note` but not `dc.local.provenance`
+        // Anonymous user - should not see `local.submission.note` and `dc.description.provenance` also
+
+        final String PROVENANCE = "This is provenance";
+        final String NOTE = "This is note";
+        final String EPERSON_PASSWORD = "qwerty01";
+
+        context.turnOffAuthorisationSystem();
+        // Create Submitter user - Admin and Anonymous user (eperson) is already created
+
+        EPerson submitter = EPersonBuilder.createEPerson(context)
+                .withEmail("clarin@mail.com")
+                .withPassword(EPERSON_PASSWORD)
+                .build();
+
+        context.setCurrentUser(submitter);
+
+        //** GIVEN **
+        //1. A community-collection structure with one parent community and one collection
+        parentCommunity = CommunityBuilder.createCommunity(context)
+                .withName("Parent Community")
+                .build();
+        Collection col = CollectionBuilder.createCollection(context, parentCommunity).withName("Collection").build();
+
+        //2. Create Item with submitter person, with `local.submission.note` metadata
+        Item publicItem = ItemBuilder.createItem(context, col)
+                .withTitle("Public item")
+                .withIssueDate("2021-04-27")
+                .withMetadata("local", "submission", "note", NOTE)
+                .withMetadata("dc", "description", "provenance", PROVENANCE)
+                .withAuthor("Smith, Donald").withAuthor("Doe, John")
+                .withSubject("ExtraEntry")
+                .build();
+
+        context.restoreAuthSystemState();
+        Matcher<? super Object> notExistNoteLocalMetadataMatcher =
+                ItemMatcher.notMatchItemWithLocalNote(publicItem);
+
+        Matcher<? super Object> existNoteLocalMetadataMatcher = ItemMatcher.matchItemWithLocalNote(publicItem, NOTE);
+
+        Matcher<? super Object> notExistDescriptionProvenanceMetadataMatcher =
+                ItemMatcher.notMatchItemWithDescriptionProvenance(publicItem);
+
+        Matcher<? super Object> existDescriptionProvenanceMetadataMatcher = ItemMatcher
+                .matchItemWithDescriptionProvenance(publicItem,PROVENANCE);
+
+        // Anonymous user - should not see `local.submission.note` and `dc.description.provenance` also
+        getClient().perform(get("/api/core/items/" + publicItem.getID()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", HalMatcher.matchNoEmbeds()))
+                .andExpect(jsonPath("$", notExistNoteLocalMetadataMatcher))
+                .andExpect(jsonPath("$", notExistDescriptionProvenanceMetadataMatcher));
+
+        String submitterToken = getAuthToken(submitter.getEmail(), EPERSON_PASSWORD);
+        // Submitter user - should see `local.submission.note` but not `dc.local.provenance`
+        getClient(submitterToken).perform(get("/api/core/items/" + publicItem.getID()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", HalMatcher.matchNoEmbeds()))
+                .andExpect(jsonPath("$", existNoteLocalMetadataMatcher))
+                .andExpect(jsonPath("$", notExistDescriptionProvenanceMetadataMatcher));
+
+        String adminToken = getAuthToken(admin.getEmail(), password);
+        // Admin - should see `local.submission.note` and `dc.description.provenance`
+        getClient(adminToken).perform(get("/api/core/items/" + publicItem.getID()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", HalMatcher.matchNoEmbeds()))
+                .andExpect(jsonPath("$", existNoteLocalMetadataMatcher))
+                .andExpect(jsonPath("$", existDescriptionProvenanceMetadataMatcher));
+
+        // After the submitter is deleted, the response for the request made using the previously issued submitter
+        // token (which now authenticates as anonymous) should not contain
+        // `local.submission.note` and `dc.description.provenance` metadata
+        context.turnOffAuthorisationSystem();
+        EPersonBuilder.deleteEPerson(submitter.getID());
+        context.restoreAuthSystemState();
+
+        getClient(submitterToken).perform(get("/api/core/items/" + publicItem.getID()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", HalMatcher.matchNoEmbeds()))
+                .andExpect(jsonPath("$", notExistNoteLocalMetadataMatcher))
+                .andExpect(jsonPath("$", notExistDescriptionProvenanceMetadataMatcher));
+    }
+
+    /**
+     * If the local.approximateDate.issued has a value like 'cca 1938 - 1945', then dc.date.issued = 0000.
+     */
+    @Test
+    public void copyApproximateDateIntoDateIssued_whenApproximateDateHasMultipleValues() throws Exception {
+        context.turnOffAuthorisationSystem();
+        //** GIVEN **
+        parentCommunity = CommunityBuilder.createCommunity(context)
+                .withName("Parent Community")
+                .build();
+        Community child1 = CommunityBuilder.createSubCommunity(context, parentCommunity)
+                .withName("Sub Community")
+                .build();
+        Collection col1 = CollectionBuilder.createCollection(context, child1).withName("Collection 1").build();
+
+        Item publicItem = ItemBuilder.createItem(context, col1)
+                .withTitle("Item with dates")
+                .withIssueDate("2017-10-17")
+                .withMetadata("local", "approximateDate", "issued", "cca 1938 - 1945")
+                .withAuthor("Smith, Donald").withAuthor("Doe, John")
+                .withSubject("ExtraEntry")
+                .build();
+        context.restoreAuthSystemState();
+
+        String adminToken = getAuthToken(admin.getEmail(), password);
+        getClient(adminToken).perform(get("/api/core/items/" + publicItem.getID()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", HalMatcher.matchNoEmbeds()))
+                .andExpect(jsonPath("$.metadata", Matchers.allOf(
+                        matchMetadata("dc.date.issued", "0000"))));
+    }
+
+    /**
+     * If the local.approximateDate.issued has a value like '1938, 1945, 2022', then dc.date.issued = 2022.
+     */
+    @Test
+    public void copyApproximateDateIntoDateIssued_whenApproximateDateHasRangeOfValues() throws Exception {
+        context.turnOffAuthorisationSystem();
+        //** GIVEN **
+        parentCommunity = CommunityBuilder.createCommunity(context)
+                .withName("Parent Community")
+                .build();
+        Community child1 = CommunityBuilder.createSubCommunity(context, parentCommunity)
+                .withName("Sub Community")
+                .build();
+        Collection col1 = CollectionBuilder.createCollection(context, child1).withName("Collection 1").build();
+
+        Item publicItem = ItemBuilder.createItem(context, col1)
+                .withTitle("Item with dates")
+                .withIssueDate("2017-10-17")
+                .withMetadata("local", "approximateDate", "issued", "1938, 1945, 2022")
+                .withAuthor("Smith, Donald").withAuthor("Doe, John")
+                .withSubject("ExtraEntry")
+                .build();
+        context.restoreAuthSystemState();
+
+        String adminToken = getAuthToken(admin.getEmail(), password);
+        getClient(adminToken).perform(get("/api/core/items/" + publicItem.getID()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", HalMatcher.matchNoEmbeds()))
+                .andExpect(jsonPath("$.metadata", Matchers.allOf(
+                        matchMetadata("dc.date.issued", "2022"))));
+    }
+
+
+    /**
+     * Should find Item by the full handle identifier.
+     */
+    @Test
+    public void searchByHandle() throws Exception {
+        context.turnOffAuthorisationSystem();
+        //** GIVEN **
+        parentCommunity = CommunityBuilder.createCommunity(context)
+                .withName("Parent Community")
+                .build();
+        Community child1 = CommunityBuilder.createSubCommunity(context, parentCommunity)
+                .withName("Sub Community")
+                .build();
+        Collection col1 = CollectionBuilder.createCollection(context, child1).withName("Collection 1").build();
+        Collection col2 = CollectionBuilder.createCollection(context, child1).withName("Collection 2").build();
+
+        Item publicItem1 = ItemBuilder.createItem(context, col1)
+                .withTitle("Public item 1")
+                .withIssueDate("2017-10-17")
+                .withAuthor("Smith, Donald").withAuthor("Doe, John")
+                .withSubject("ExtraEntry")
+                .build();
+        context.restoreAuthSystemState();
+
+        String handlePrefix = configurationService.getProperty("handle.canonical.prefix");
+        String fullHandleIdentifier = handlePrefix + publicItem1.getHandle();
+        String token = getAuthToken(admin.getEmail(), password);
+        getClient(token).perform(get("/api/core/items/search/byHandle")
+                .param("handle", fullHandleIdentifier))
+        .andExpect(status().isOk())
+        .andExpect(content().contentType(contentType))
+        .andExpect(jsonPath("$._embedded.items", Matchers.containsInRelativeOrder(
+                ItemMatcher.matchItemProperties(publicItem1)
+        )));
+    }
+
+    /**
+     * byHandle and byBitstream list and count only the items the caller can read.
+     */
+    @Test
+    public void searchByHandleAndByBitstreamHideItemsWithoutReadAccess() throws Exception {
+        context.turnOffAuthorisationSystem();
+        parentCommunity = CommunityBuilder.createCommunity(context).withName("Parent Community").build();
+        Collection col = CollectionBuilder.createCollection(context, parentCommunity).withName("Collection").build();
+        Group readers = GroupBuilder.createGroup(context).withName("Search readers").build();
+        Item privateItem = ItemBuilder.createItem(context, col)
+                .withTitle("Private item")
+                .withReaderGroup(readers)
+                .build();
+        Bitstream privateFile = BitstreamBuilder.createBitstream(context, privateItem,
+                        IOUtils.toInputStream("private", CharEncoding.UTF_8))
+                .withName("private.txt")
+                .build();
+        context.restoreAuthSystemState();
+
+        String fullHandle = configurationService.getProperty("handle.canonical.prefix") + privateItem.getHandle();
+
+        // anonymous: nothing, and the total does not count the hidden item
+        getClient().perform(get("/api/core/items/search/byHandle").param("handle", fullHandle))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.page.totalElements", is(0)));
+        getClient().perform(get("/api/core/items/search/byBitstream")
+                        .param("bitstreamUUID", privateFile.getID().toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.page.totalElements", is(0)));
+
+        // a logged-in user who is not a reader: the same
+        String userToken = getAuthToken(eperson.getEmail(), password);
+        getClient(userToken).perform(get("/api/core/items/search/byHandle").param("handle", fullHandle))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.page.totalElements", is(0)));
+
+        // admin sees the item
+        String adminToken = getAuthToken(admin.getEmail(), password);
+        getClient(adminToken).perform(get("/api/core/items/search/byHandle").param("handle", fullHandle))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.page.totalElements", is(1)))
+                .andExpect(jsonPath("$._embedded.items[0].uuid", is(privateItem.getID().toString())));
+        getClient(adminToken).perform(get("/api/core/items/search/byBitstream")
+                        .param("bitstreamUUID", privateFile.getID().toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.page.totalElements", is(1)));
+    }
 }

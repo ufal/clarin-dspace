@@ -50,8 +50,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.StringWriter;
 import java.io.Writer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Period;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
@@ -150,6 +153,8 @@ public class BitstreamRestControllerIT extends AbstractControllerIntegrationTest
     public static final String requestItemUrl = REST_SERVER_URL
             + RequestItemRest.CATEGORY + '/'
             + RequestItemRest.PLURAL_NAME;
+
+    private static final String UNKNOWN_CHECKSUM = "deadbeefdeadbeefdeadbeefdeadbeef";
 
     private Bitstream bitstream;
     private BitstreamFormat supportedFormat;
@@ -354,6 +359,122 @@ public class BitstreamRestControllerIT extends AbstractControllerIntegrationTest
     }
 
     @Test
+    public void retrieveBitstreamWithIfMatch() throws Exception {
+        String bitstreamContent = "0123456789";
+        createPublicBitstream(bitstreamContent);
+        String url = "/api/core/bitstreams/" + bitstream.getID() + "/content";
+        String etag = "\"" + bitstream.getChecksum() + "\"";
+
+        //** WHEN **
+        //We send back the ETag exactly as we received it
+        getClient().perform(get(url).header("If-Match", etag))
+
+                   //** THEN **
+                   .andExpect(status().isOk())
+                   .andExpect(content().bytes(bitstreamContent.getBytes()));
+
+        //Clients that leave the quotes off keep working
+        getClient().perform(get(url).header("If-Match", bitstream.getChecksum()))
+                   .andExpect(status().isOk());
+
+        //This is what a parallel download does: one slice, pinned to the ETag
+        getClient().perform(get(url).header("If-Match", etag).header("Range", "bytes=1-3"))
+                   .andExpect(status().is(206))
+                   .andExpect(header().string("Content-Range", "bytes 1-3/10"))
+                   .andExpect(content().bytes("123".getBytes()));
+
+        //Another ETag means the file is not the one the client wanted, which is 412 and not 416
+        getClient().perform(get(url).header("If-Match", "\"" + UNKNOWN_CHECKSUM + "\""))
+                   .andExpect(status().isPreconditionFailed());
+    }
+
+    @Test
+    public void retrieveBitstreamWithIfUnmodifiedSince() throws Exception {
+        createPublicBitstream("0123456789");
+        String url = "/api/core/bitstreams/" + bitstream.getID() + "/content";
+
+        //The file changed after the date the client is willing to accept
+        getClient().perform(get(url).header("If-Unmodified-Since", "Tue, 15 Nov 1994 12:45:26 GMT"))
+                   .andExpect(status().isPreconditionFailed())
+                   .andExpect(header().doesNotExist("Content-Length"));
+    }
+
+    @Test
+    public void retrieveBitstreamWithAConditionalDateWeCannotRead() throws Exception {
+        createPublicBitstream("0123456789");
+        String url = "/api/core/bitstreams/" + bitstream.getID() + "/content";
+
+        //A date we cannot read is ignored, not answered with 400 (RFC 9110 13.1.3)
+        getClient().perform(get(url).header("If-Modified-Since", "garbage"))
+                   .andExpect(status().isOk())
+                   .andExpect(content().bytes("0123456789".getBytes()));
+    }
+
+    @Test
+    public void retrieveBitstreamNotModifiedKeepsTheCachingHeaders() throws Exception {
+        createPublicBitstream("0123456789");
+        String url = "/api/core/bitstreams/" + bitstream.getID() + "/content";
+
+        //A 304 repeats what the client would have got with the file (RFC 9110 15.4.5)
+        getClient().perform(get(url).header("If-None-Match", "\"" + bitstream.getChecksum() + "\""))
+                   .andExpect(status().isNotModified())
+                   .andExpect(header().string("ETag", "\"" + bitstream.getChecksum() + "\""))
+                   .andExpect(header().string("Cache-Control", "private,no-cache"))
+                   .andExpect(header().exists("Last-Modified"));
+    }
+
+    @Test
+    public void retrieveBitstreamWithIfRange() throws Exception {
+        String bitstreamContent = "0123456789";
+        createPublicBitstream(bitstreamContent);
+        String url = "/api/core/bitstreams/" + bitstream.getID() + "/content";
+
+        //** WHEN **
+        //The file is still the one the client started on, so it gets the slice it asked for
+        getClient().perform(get(url).header("Range", "bytes=1-3")
+                                    .header("If-Range", "\"" + bitstream.getChecksum() + "\""))
+
+                   //** THEN **
+                   .andExpect(status().is(206))
+                   .andExpect(header().string("Content-Range", "bytes 1-3/10"))
+                   .andExpect(content().bytes("123".getBytes()));
+
+        //** WHEN **
+        //The file changed, so the range no longer applies
+        getClient().perform(get(url).header("Range", "bytes=1-3")
+                                    .header("If-Range", "\"" + UNKNOWN_CHECKSUM + "\""))
+
+                   //** THEN **
+                   //The whole file comes back, instead of a slice glued onto the old bytes
+                   .andExpect(status().isOk())
+                   .andExpect(header().doesNotExist("Content-Range"))
+                   .andExpect(content().bytes(bitstreamContent.getBytes()));
+    }
+
+    private void createPublicBitstream(String bitstreamContent) throws Exception {
+        context.turnOffAuthorisationSystem();
+
+        parentCommunity = CommunityBuilder.createCommunity(context)
+                                          .withName("Parent Community")
+                                          .build();
+        Collection col1 = CollectionBuilder.createCollection(context, parentCommunity).withName("Collection 1").build();
+
+        try (InputStream is = IOUtils.toInputStream(bitstreamContent, CharEncoding.UTF_8)) {
+            Item publicItem1 = ItemBuilder.createItem(context, col1)
+                                          .withTitle("Public item 1")
+                                          .withIssueDate("2017-10-17")
+                                          .build();
+
+            bitstream = BitstreamBuilder.createBitstream(context, publicItem1, is)
+                                        .withName("Test bitstream")
+                                        .withMimeType("text/plain")
+                                        .build();
+        }
+
+        context.restoreAuthSystemState();
+    }
+
+    @Test
     public void testBitstreamName() throws Exception {
 
         context.turnOffAuthorisationSystem();
@@ -374,9 +495,8 @@ public class BitstreamRestControllerIT extends AbstractControllerIntegrationTest
         String bitstreamContent = "0123456789";
         String bitstreamName = "ภาษาไทย-com-acentuação.pdf";
         String expectedAscii = "-com-acentuacao.pdf";
-        String expectedUtf8Encoded =
-        "%E0%B8%A0%E0%B8%B2%E0%B8%A9%E0%B8%B2%E0%B9%84%E0%B8%97%E0%B8%A2-"
-        + "com-acentua%C3%A7%C3%A3o.pdf";
+        String expectedUtf8Encoded = "%E0%B8%A0%E0%B8%B2%E0%B8%A9%E0%B8%B2%E0%B9%84%E0%B8%97%E0%B8%A2-"
+            + "com-acentua%C3%A7%C3%A3o.pdf";
 
         try (InputStream is = IOUtils.toInputStream(bitstreamContent, CharEncoding.UTF_8)) {
 
@@ -398,6 +518,48 @@ public class BitstreamRestControllerIT extends AbstractControllerIntegrationTest
             //** THEN **
             .andExpect(status().isOk())
             //We expect the content disposition to have the encoded bitstream name
+            .andExpect(header().string(
+                "Content-Disposition",
+                String.format("attachment; filename=\"%s\"; filename*=UTF-8''%s",
+                              expectedAscii,
+                              expectedUtf8Encoded)
+            ));
+    }
+
+    @Test
+    public void testBitstreamNameWithQuote() throws Exception {
+
+        context.turnOffAuthorisationSystem();
+
+        parentCommunity = CommunityBuilder
+            .createCommunity(context)
+            .build();
+
+        Collection collection = CollectionBuilder
+            .createCollection(context, parentCommunity)
+            .build();
+
+        String bitstreamContent = "0123456789";
+        String bitstreamName = "file \"quoted\".txt";
+        String expectedAscii = "file \\\"quoted\\\".txt";
+        String expectedUtf8Encoded = "file%20%22quoted%22.txt";
+
+        try (InputStream is = IOUtils.toInputStream(bitstreamContent, CharEncoding.UTF_8)) {
+
+            Item item = ItemBuilder
+                .createItem(context, collection)
+                .build();
+
+            bitstream = BitstreamBuilder
+                .createBitstream(context, item, is)
+                .withName(bitstreamName)
+                .build();
+        }
+
+        context.restoreAuthSystemState();
+
+        getClient().perform(get("/api/core/bitstreams/" + bitstream.getID() + "/content"))
+            .andExpect(status().isOk())
             .andExpect(header().string(
                 "Content-Disposition",
                 String.format("attachment; filename=\"%s\"; filename*=UTF-8''%s",
@@ -1544,6 +1706,108 @@ public class BitstreamRestControllerIT extends AbstractControllerIntegrationTest
         }
     }
 
+    /**
+     * Build a restricted Bitstream readable only by a group to which the test users do not belong.
+     *
+     * @return restricted Bitstream
+     * @throws Exception if the test object cannot be created
+     */
+    private Bitstream createRestrictedBitstream() throws Exception {
+        context.turnOffAuthorisationSystem();
+        try {
+            parentCommunity = CommunityBuilder.createCommunity(context)
+                                              .withName("Parent Community")
+                                              .build();
+            Collection col1 = CollectionBuilder.createCollection(context, parentCommunity)
+                                               .withName("Collection 1")
+                                               .build();
+            Group restrictedGroup = GroupBuilder.createGroup(context)
+                                                .withName("Restricted Group")
+                                                .build();
+
+            try (InputStream is = IOUtils.toInputStream("Secret file contents", StandardCharsets.UTF_8)) {
+                Item item = ItemBuilder.createItem(context, col1)
+                                       .withTitle("item 1")
+                                       .withIssueDate("2013-01-17")
+                                       .withAuthor("Doe, John")
+                                       .build();
+                return BitstreamBuilder.createBitstream(context, item, is)
+                                       .withName("secret.txt")
+                                       .withDescription("This bitstream is restricted")
+                                       .withMimeType("text/plain")
+                                       .withReaderGroup(restrictedGroup)
+                                       .build();
+            }
+        } finally {
+            context.restoreAuthSystemState();
+        }
+    }
+
+    /**
+     * A supplied access token must be validated before GET or HEAD can reach the Bitstream response handling.
+     */
+    @Test
+    public void restrictedBitstreamHeadWithUnvalidatedAccessTokenTest() throws Exception {
+        Bitstream restrictedBitstream = createRestrictedBitstream();
+        String contentUrl = "/api/core/bitstreams/" + restrictedBitstream.getID() + "/content";
+
+        // Baseline: without an access token, anonymous is refused on both GET and HEAD.
+        getClient().perform(get(contentUrl)).andExpect(status().isUnauthorized());
+        getClient().perform(head(contentUrl)).andExpect(status().isUnauthorized());
+
+        // A bogus token must be rejected, not merely present.
+        getClient().perform(head(contentUrl).param("accessToken", "invalid_token"))
+                   .andExpect(status().isUnauthorized());
+        getClient().perform(get(contentUrl).param("accessToken", "invalid_token"))
+                   .andExpect(status().isUnauthorized());
+
+        // A blank token must go through the normal Bitstream READ permission check.
+        getClient().perform(head(contentUrl).param("accessToken", ""))
+                   .andExpect(status().isUnauthorized());
+        getClient().perform(get(contentUrl).param("accessToken", ""))
+                   .andExpect(status().isUnauthorized());
+    }
+
+    /**
+     * Access-token authorization must not be available when Request-a-Copy is disabled.
+     */
+    @Test
+    public void restrictedBitstreamHeadWithAccessTokenRequestACopyDisabledTest() throws Exception {
+        configurationService.setProperty("request.item.type", null);
+
+        Bitstream restrictedBitstream = createRestrictedBitstream();
+        String contentUrl = "/api/core/bitstreams/" + restrictedBitstream.getID() + "/content";
+
+        getClient().perform(head(contentUrl)).andExpect(status().isUnauthorized());
+        getClient().perform(head(contentUrl).param("accessToken", "x"))
+                   .andExpect(status().isUnauthorized());
+        getClient().perform(get(contentUrl).param("accessToken", "x"))
+                   .andExpect(status().isUnauthorized());
+        getClient().perform(head(contentUrl).param("accessToken", ""))
+                   .andExpect(status().isUnauthorized());
+        getClient().perform(get(contentUrl).param("accessToken", ""))
+                   .andExpect(status().isUnauthorized());
+    }
+
+    /**
+     * Invalid token responses must not reveal whether a Bitstream UUID exists.
+     */
+    @Test
+    public void unknownBitstreamWithAccessTokenIsNotAnExistenceOracleTest() throws Exception {
+        Bitstream restrictedBitstream = createRestrictedBitstream();
+
+        String restrictedUrl = "/api/core/bitstreams/" + restrictedBitstream.getID() + "/content";
+        String unknownUrl = "/api/core/bitstreams/" + UUID.randomUUID() + "/content";
+
+        int restrictedStatus = getClient().perform(head(restrictedUrl).param("accessToken", "invalid_token"))
+                                          .andReturn().getResponse().getStatus();
+        int unknownStatus = getClient().perform(head(unknownUrl).param("accessToken", "invalid_token"))
+                                       .andReturn().getResponse().getStatus();
+
+        assertEquals("An unauthorized caller must not be able to tell an existing restricted Bitstream apart "
+                         + "from a nonexistent one", restrictedStatus, unknownStatus);
+    }
+
     @Test
     public void restrictedBitstreamWithAccessTokenTest() throws Exception {
         context.turnOffAuthorisationSystem();
@@ -1642,6 +1906,147 @@ public class BitstreamRestControllerIT extends AbstractControllerIntegrationTest
 
         // Cleanup created request
         RequestItemBuilder.deleteRequestItem(foundRequest.getToken());
+    }
+
+    @Test
+    public void closesFallbackStreamsWhenCoverPageGenerationFails() throws Exception {
+        BitstreamStorageService storageSpy = setUpBitstreamWithStorageSpy();
+        List<InputStream> openedStreams = new ArrayList<>();
+        try {
+            configurationService.setProperty("citation-page.enable_globally", true);
+            citationDocumentService.afterPropertiesSet();
+            context.turnOffAuthorisationSystem();
+            bitstream = context.reloadEntity(bitstream);
+            // Plain text labelled as PDF forces cover-page generation to fail.
+            bitstream.setFormat(context, bitstreamFormatService.findByMIMEType(context, "application/pdf"));
+            bitstreamService.update(context, bitstream);
+            context.restoreAuthSystemState();
+
+            Mockito.doAnswer(invocation -> {
+                InputStream stream = spy((InputStream) invocation.callRealMethod());
+                openedStreams.add(stream);
+                return stream;
+            }).when(storageSpy).retrieve(any(), eq(bitstream));
+
+            String uri = "/api/core/bitstreams/" + bitstream.getID() + "/content";
+            String etag = getClient().perform(head(uri))
+                .andExpect(status().isOk()).andReturn().getResponse().getHeader("ETag");
+            getClient().perform(get(uri).header("If-None-Match", etag))
+                .andExpect(status().isNotModified());
+            getClient().perform(get(uri).header("If-Unmodified-Since", "Sat, 29 Oct 1994 19:43:31 GMT"))
+                .andExpect(status().isPreconditionFailed());
+            getClient().perform(get(uri))
+                .andExpect(status().isOk())
+                .andExpect(content().string("0123456789"));
+
+            // Each request opens one stream for the failed attempt and one for the fallback.
+            assertEquals(8, openedStreams.size());
+            for (InputStream stream : openedStreams) {
+                Mockito.verify(stream, times(1)).close();
+            }
+        } finally {
+            ReflectionTestUtils.setField(bitstreamService, "bitstreamStorageService",
+                StorageServiceFactory.getInstance().getBitstreamStorageService());
+            configurationService.setProperty("citation-page.enable_globally", false);
+            citationDocumentService.afterPropertiesSet();
+        }
+    }
+
+    /**
+     * Creates a public item with a text bitstream (stored in {@link #bitstream}) and replaces the bitstream
+     * storage service with a spy so that calls to {@code retrieve(...)} can be verified.
+     *
+     * @return the spied bitstream storage service
+     */
+    private BitstreamStorageService setUpBitstreamWithStorageSpy() throws Exception {
+        context.turnOffAuthorisationSystem();
+
+        parentCommunity = CommunityBuilder.createCommunity(context)
+            .withName("Parent Community")
+            .build();
+
+        Collection col1 =
+            CollectionBuilder.createCollection(context, parentCommunity).withName("Collection 1").build();
+
+        try (InputStream is = IOUtils.toInputStream("0123456789", CharEncoding.UTF_8)) {
+
+            Item publicItem1 = ItemBuilder.createItem(context, col1)
+                .withTitle("Public item 1")
+                .withIssueDate("2017-10-17")
+                .withAuthor("Smith, Donald").withAuthor("Doe, John")
+                .build();
+
+            bitstream = BitstreamBuilder
+                .createBitstream(context, publicItem1, is)
+                .withName("Test bitstream")
+                .withDescription("This is a bitstream to test range requests")
+                .withMimeType("text/plain")
+                .build();
+        }
+        context.restoreAuthSystemState();
+
+        BitstreamStorageService bitstreamStorageService =
+            StorageServiceFactory.getInstance().getBitstreamStorageService();
+        BitstreamStorageService bitstreamStorageServiceSpy = spy(bitstreamStorageService);
+        ReflectionTestUtils.setField(bitstreamService, "bitstreamStorageService", bitstreamStorageServiceSpy);
+        return bitstreamStorageServiceSpy;
+    }
+
+    @Test
+    public void doesNotOpenStreamForHeadRequest() throws Exception {
+        BitstreamStorageService bitstreamStorageServiceSpy = setUpBitstreamWithStorageSpy();
+
+        //A HEAD request only needs the headers, so the storage stream must never be opened.
+        getClient().perform(head("/api/core/bitstreams/" + bitstream.getID() + "/content"))
+            .andExpect(status().isOk());
+
+        Mockito.verify(bitstreamStorageServiceSpy, Mockito.never()).retrieve(any(), eq(bitstream));
+    }
+
+    @Test
+    public void doesNotOpenStreamForNotModifiedRequest() throws Exception {
+        BitstreamStorageService bitstreamStorageServiceSpy = setUpBitstreamWithStorageSpy();
+
+        //A matching If-None-Match results in a 304 without a body, so the storage stream must never be opened.
+        getClient().perform(get("/api/core/bitstreams/" + bitstream.getID() + "/content")
+                .header("If-None-Match", bitstream.getChecksum()))
+            .andExpect(status().isNotModified());
+
+        Mockito.verify(bitstreamStorageServiceSpy, Mockito.never()).retrieve(any(), eq(bitstream));
+    }
+
+    @Test
+    public void doesNotOpenStreamForPreconditionFailedRequest() throws Exception {
+        BitstreamStorageService bitstreamStorageServiceSpy = setUpBitstreamWithStorageSpy();
+
+        //An If-Unmodified-Since in the past results in a 412 without a body, so the stream must never be opened.
+        getClient().perform(get("/api/core/bitstreams/" + bitstream.getID() + "/content")
+                .header("If-Unmodified-Since", "Sat, 29 Oct 1994 19:43:31 GMT"))
+            .andExpect(status().isPreconditionFailed());
+
+        Mockito.verify(bitstreamStorageServiceSpy, Mockito.never()).retrieve(any(), eq(bitstream));
+    }
+
+    @Test
+    public void doesNotOpenStreamForFailedIfMatchRequest() throws Exception {
+        BitstreamStorageService bitstreamStorageServiceSpy = setUpBitstreamWithStorageSpy();
+
+        //A non-matching If-Match results in a 412 without a body, so the storage stream must never be opened.
+        getClient().perform(get("/api/core/bitstreams/" + bitstream.getID() + "/content")
+                .header("If-Match", "not-the-etag"))
+            .andExpect(status().isPreconditionFailed());
+
+        Mockito.verify(bitstreamStorageServiceSpy, Mockito.never()).retrieve(any(), eq(bitstream));
+    }
+
+    @Test
+    public void returnsServerErrorWhenFileIsMissing() throws Exception {
+        BitstreamStorageService bitstreamStorageServiceSpy = setUpBitstreamWithStorageSpy();
+        assertTrue(bitstreamStorageServiceSpy.retrieveFile(context, bitstream).delete());
+
+        //The file is opened only when the body is written, so a missing file must still end in an error.
+        getClient().perform(get("/api/core/bitstreams/" + bitstream.getID() + "/content"))
+            .andExpect(status().isInternalServerError());
     }
 
     @Test
