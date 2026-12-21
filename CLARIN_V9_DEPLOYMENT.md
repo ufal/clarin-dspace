@@ -179,8 +179,7 @@ lr.pid.community.configurations = community=*, prefix=YOUR_PREFIX, type=local, c
 matomo.track.enabled = false
 matomo.enabled = false
 
-# Assetstore on local disk only. clarin-dspace.cfg turns sync on, which assumes an S3 mirror;
-# without one, every new file is recorded as stored twice while only one copy exists.
+# Assetstore on local disk only. clarin-dspace.cfg turns sync on, which needs S3.
 sync.storage.service.enabled = false
 ```
 
@@ -217,6 +216,27 @@ S3_ENDPOINT=https://s3.example.org
 With sync on, every file still lands in the local `assetstore` volume too. Set
 `sync.storage.service.enabled = false` for S3 only. Note: when `endpoint` is set, path-style access is
 forced on and cannot be turned off, so a provider that needs virtual-host style will not work.
+
+**Before you turn on S3 on an instance that already has files**, look for files with the store number `77`. It means
+"in S3 and on the local disk". Older versions, v7 too, also gave it to files that were only on the local disk, when
+`sync.storage.service.enabled` was `true` and S3 was off. With S3 on, the server looks for these files in S3 and the
+download fails. New files no longer get this number without S3.
+
+```sh
+docker exec dspacedb5 psql -U dspace -At -c "SELECT count(*) FROM bitstream WHERE store_number = 77"
+```
+
+When the count is not `0`, back up the database and change the number to `0`, the local disk. Do this **only on an
+instance that never had S3**, neither in v7 nor in v9. Everywhere else `77` can be right, and the change can make files
+unavailable.
+
+```sh
+docker exec dspacedb5 psql -U dspace -c "UPDATE bitstream SET store_number = 0 WHERE store_number = 77"
+```
+
+Then turn on S3. The old files stay on the local disk and work from there. To copy them to S3 and use them from there,
+run `docker exec dspace5 /dspace/bin/dspace bitstore-migrate -a 0 -b 1`. With `-d` it also deletes them from the local
+disk.
 
 ## 2. Start
 
@@ -472,6 +492,9 @@ The server runs as user `dspace` with uid 1100 and Solr with uid 8983, so the co
 
 Do not run `database repair`: the dump lists some migrations under the versions
 of CLARIN-DSpace 7.6 and DSpace renames them when the migration starts.
+
+When v7 had no S3 and v9 has it in `.env`, first repair the store number `77` of the old files, see the S3 part of
+[`local.cfg`](#localcfg).
 
 ### Start v9
 

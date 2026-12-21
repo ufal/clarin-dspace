@@ -12,6 +12,8 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.fail;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -190,15 +192,15 @@ public class BitstreamStorageServiceImplIT extends AbstractIntegrationTestWithDa
     }
 
     /**
-     * The write half of the synchronized store: with sync.storage.service.enabled on, a new
-     * bitstream's row records the synchronized sentinel rather than the incoming store's own key,
-     * and reads still come back because they are routed to the incoming store.
+     * The write half of the synchronized store: with sync.storage.service.enabled on, a bitstream
+     * written to a store that mirrors records the synchronized sentinel. A bitstream that is only in
+     * the local store records that store, so it is found there also after S3 is turned on.
      *
      * The flag is read once, in afterPropertiesSet(), so setting the property alone proves nothing
      * - the callback has to be run again for the bean to see it.
      */
     @Test
-    public void testSyncEnabledRecordsTheSynchronizedStoreNumber() throws Exception {
+    public void testSyncEnabledRecordsTheStoreThatHasTheBitstream() throws Exception {
         SyncBitstreamStorageServiceImpl syncStorage =
             StorageServiceFactory.getInstance().getSyncBitstreamStorageService();
 
@@ -212,10 +214,15 @@ public class BitstreamStorageServiceImplIT extends AbstractIntegrationTestWithDa
 
             Bitstream afterFlag = createBitstream("Stored while the flag is on");
 
-            assertEquals(SyncBitstreamStorageServiceImpl.SYNCHRONIZED_STORES_NUMBER,
-                afterFlag.getStoreNumber());
+            assertThat(afterFlag.getStoreNumber(), equalTo(SOURCE_STORE));
             assertEquals("Stored while the flag is on",
                 IOUtils.toString(bitstreamStorageService.retrieve(context, afterFlag), UTF_8));
+
+            SyncS3BitStoreService mirroringStore = mock(SyncS3BitStoreService.class);
+            when(mirroringStore.isSyncEnabled()).thenReturn(true);
+            bitstreamStorageService.getStores().put(DEST_STORE, mirroringStore);
+            assertEquals(SyncBitstreamStorageServiceImpl.SYNCHRONIZED_STORES_NUMBER,
+                syncStorage.recordedStoreNumber(DEST_STORE));
         } finally {
             configurationService.setProperty("sync.storage.service.enabled", false);
             syncStorage.afterPropertiesSet();
