@@ -295,6 +295,16 @@ public class BitstreamServiceImpl extends DSpaceObjectServiceImpl<Bitstream> imp
                 bundle.unsetPrimaryBitstreamID();
             }
             bundle.removeBitstream(bitstream);
+
+            // The item has changed too, the same as when the bundle removes the bitstream
+            context.turnOffAuthorisationSystem();
+            try {
+                for (Item item : bundle.getItems()) {
+                    itemService.updateLastModified(context, item);
+                }
+            } finally {
+                context.restoreAuthSystemState();
+            }
         }
 
         clarinItemService.updateItemFilesMetadata(context, bitstream);

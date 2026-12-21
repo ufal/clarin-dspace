@@ -7,8 +7,10 @@
  */
 package org.dspace.app.rest;
 
+import static org.hamcrest.Matchers.startsWith;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.util.Map;
@@ -87,6 +89,17 @@ public class CollectionLogoControllerIT extends AbstractControllerIntegrationTes
         Map<String, Object> mapGetResult = mapper.readValue(getContent, Map.class);
         String getUuid = String.valueOf(mapGetResult.get("uuid"));
         assert (postUuid.equals(getUuid));
+    }
+
+    @Test
+    public void logoHasTheFormatOfTheUploadedFile() throws Exception {
+        bitstreamFile = new MockMultipartFile("file", "logo.PNG", MediaType.IMAGE_PNG_VALUE, new byte[] {1});
+
+        String logoUuid = createLogoInternal();
+
+        getClient().perform(get("/api/core/bitstreams/" + logoUuid + "/content"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Type", startsWith(MediaType.IMAGE_PNG_VALUE)));
     }
 
     @Test

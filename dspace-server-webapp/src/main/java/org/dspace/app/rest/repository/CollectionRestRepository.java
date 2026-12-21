@@ -37,6 +37,7 @@ import org.dspace.app.rest.model.TemplateItemRest;
 import org.dspace.app.rest.model.patch.Patch;
 import org.dspace.app.rest.model.wrapper.TemplateItem;
 import org.dspace.app.rest.utils.CollectionRestEqualityUtils;
+import org.dspace.app.rest.utils.Utils;
 import org.dspace.app.util.AuthorizeUtil;
 import org.dspace.authorize.AuthorizeException;
 import org.dspace.authorize.service.AuthorizeService;
@@ -45,6 +46,7 @@ import org.dspace.content.Collection;
 import org.dspace.content.Community;
 import org.dspace.content.EntityType;
 import org.dspace.content.Item;
+import org.dspace.content.service.BitstreamFormatService;
 import org.dspace.content.service.BitstreamService;
 import org.dspace.content.service.CollectionService;
 import org.dspace.content.service.CommunityService;
@@ -97,6 +99,9 @@ public class CollectionRestRepository extends DSpaceObjectRestRepository<Collect
 
     @Autowired
     private BitstreamService bitstreamService;
+
+    @Autowired
+    private BitstreamFormatService bitstreamFormatService;
 
     @Autowired
     private ItemService itemService;
@@ -429,6 +434,8 @@ public class CollectionRestRepository extends DSpaceObjectRestRepository<Collect
                 "The collection with the given uuid already has a logo: " + collection.getID());
         }
         Bitstream bitstream = cs.setLogo(context, collection, uploadfile.getInputStream());
+        bitstream.setName(context, Utils.getFileName(uploadfile));
+        bitstream.setFormat(context, bitstreamFormatService.guessFormat(context, bitstream));
         cs.update(context, collection);
         bitstreamService.update(context, bitstream);
         return converter.toRest(context.reloadEntity(bitstream), utils.obtainProjection());
