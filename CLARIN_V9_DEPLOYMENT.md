@@ -571,8 +571,8 @@ docker start dspacedb$OLD dspacesolr$OLD dspace$OLD dspace-angular$OLD
 Then point nginx, the Handle port and the cron jobs back to v7.
 
 Everything that people added in v9 is lost for v7. Keep the v7 volumes and `dump.sql` until you are sure that you
-stay on v9. Never run a command of v9 on the v7 database, not even `database info`: v9 changes the history of the
-migrations there.
+stay on v9. Do not start v9 on the v7 database and do not run `database migrate`, `validate` or `repair` there: they
+change the history of the migrations. `database info` only reads.
 
 ## 6. Shibboleth
 
