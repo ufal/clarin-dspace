@@ -10,6 +10,7 @@ package org.dspace.app.rest;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.io.InputStream;
@@ -50,6 +51,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 public class ClarinMatomoBitstreamDownloadIT extends AbstractControllerIntegrationTest {
 
     private static final String SITE_ID_PROPERTY = "matomo.tracker.bitstream.site_id";
+    private static final String TOKEN_PROPERTY = "matomo.auth.token";
 
     @Autowired
     private MatomoSyncEventHandler matomoSyncEventHandler;
@@ -81,12 +83,14 @@ public class ClarinMatomoBitstreamDownloadIT extends AbstractControllerIntegrati
     public void restoreMatomoClient() {
         ReflectionTestUtils.setField(matomoSyncEventHandler, "matomoClient", originalMatomoClient);
         configurationService.setProperty(SITE_ID_PROPERTY, null);
+        configurationService.setProperty(TOKEN_PROPERTY, null);
         configurationService.setProperty("matomo.enabled", originalMatomoEnabled);
     }
 
     @Test
     public void contentDownloadSendsClarinHit() throws Exception {
         configurationService.setProperty(SITE_ID_PROPERTY, "4");
+        configurationService.setProperty(TOKEN_PROPERTY, "test-token");
 
         getClient().perform(get("/api/core/bitstreams/" + bitstream.getID() + "/content"))
                    .andExpect(status().isOk());
@@ -94,6 +98,7 @@ public class ClarinMatomoBitstreamDownloadIT extends AbstractControllerIntegrati
         assertEquals(1, matomoClient.hits.size());
         Map<String, String> hit = matomoClient.hits.get(0);
         assertEquals("4", hit.get("idsite"));
+        assertEquals("127.0.0.1", hit.get("cip"));
         assertEquals(fileUrl("my+file.txt"), hit.get("url"));
         assertFalse(hit.containsKey("download"));
         assertEquals("Bitstream Download / Single File", hit.get("action_name"));
@@ -102,7 +107,19 @@ public class ClarinMatomoBitstreamDownloadIT extends AbstractControllerIntegrati
     }
 
     @Test
+    public void contentDownloadSendsClarinHitWithDefaultSettings() throws Exception {
+        getClient().perform(get("/api/core/bitstreams/" + bitstream.getID() + "/content"))
+                   .andExpect(status().isOk());
+
+        assertEquals(1, matomoClient.hits.size());
+        assertEquals(configurationService.getProperty("matomo.request.siteid"), matomoClient.hits.get(0).get("idsite"));
+        assertEquals(fileUrl("my+file.txt"), matomoClient.hits.get(0).get("url"));
+    }
+
+    @Test
     public void contentDownloadKeepsVanillaHitWithoutSiteId() throws Exception {
+        configurationService.setProperty(SITE_ID_PROPERTY, "");
+
         getClient().perform(get("/api/core/bitstreams/" + bitstream.getID() + "/content"))
                    .andExpect(status().isOk());
 
@@ -129,6 +146,23 @@ public class ClarinMatomoBitstreamDownloadIT extends AbstractControllerIntegrati
         assertEquals(fileUrl("my+file.txt"), matomoClient.hits.get(0).get("url"));
         assertEquals(fileUrl("second.txt"), matomoClient.hits.get(1).get("url"));
         assertEquals("Bitstream Download / Zip Archive", matomoClient.hits.get(0).get("action_name"));
+    }
+
+    @Test
+    public void resumedZipDownloadIsNotCountedAgain() throws Exception {
+        getClient().perform(get("/api/core/items/" + item.getID() + "/allzip").param("handleId", item.getHandle())
+                                .header("Range", "bytes=10-"))
+                   .andExpect(status().isOk());
+
+        assertEquals(0, matomoClient.hits.size());
+    }
+
+    @Test
+    public void headRequestOfZipIsNotCounted() throws Exception {
+        getClient().perform(head("/api/core/items/" + item.getID() + "/allzip").param("handleId", item.getHandle()))
+                   .andExpect(status().isOk());
+
+        assertEquals(0, matomoClient.hits.size());
     }
 
     private Bitstream createBitstream(String name) throws Exception {

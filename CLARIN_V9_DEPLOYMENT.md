@@ -173,7 +173,9 @@ handle.prefix = YOUR_PREFIX
 handle.canonical.prefix = https://hdl.handle.net/
 lr.pid.community.configurations = community=*, prefix=YOUR_PREFIX, type=local, canonical_prefix=https://hdl.handle.net/, subprefix=2
 
-# Matomo is on by default and points at a dummy host. Turn it off or set real values.
+# Matomo is on by default and points at a dummy host. Turn it off or set real values:
+# matomo.tracker.url, matomo.request.siteid, matomo.tracker.bitstream.site_id,
+# matomo.tracker.oai.site_id and matomo.auth.token.
 matomo.track.enabled = false
 matomo.enabled = false
 
