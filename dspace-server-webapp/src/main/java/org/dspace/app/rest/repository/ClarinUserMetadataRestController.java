@@ -36,6 +36,8 @@ import java.util.stream.Collectors;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.mail.MessagingException;
+import jakarta.mail.SendFailedException;
+import jakarta.mail.internet.AddressException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.ws.rs.NotFoundException;
 import org.apache.commons.collections4.CollectionUtils;
@@ -71,6 +73,7 @@ import org.dspace.core.Email;
 import org.dspace.core.I18nUtil;
 import org.dspace.eperson.EPerson;
 import org.dspace.services.ConfigurationService;
+import org.eclipse.angus.mail.smtp.SMTPSendFailedException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -462,25 +465,26 @@ public class ClarinUserMetadataRestController {
                                             MailType mailType,
                                             List<ClarinUserMetadataRest> extraMetadata,
                                             String itemHandle)
-            throws MessagingException, IOException {
-        try {
-            Locale locale = context.getCurrentLocale();
+            throws IOException {
+        Locale locale = context.getCurrentLocale();
+        String ccAdmin = configurationService.getProperty("download.email.cc");
+        for (String cc : getCCEmails(ccAdmin, clarinLicense)) {
             Email email2Admin = Email.getEmail(I18nUtil.getEmailFilename(locale, "clarin_download_link_admin"));
-            String ccAdmin = configurationService.getProperty("download.email.cc");
-            List<String> ccEmails = getCCEmails(ccAdmin, clarinLicense);
-
-            if (!ccEmails.isEmpty()) {
-                for (String cc : ccEmails) {
-                    email2Admin.addRecipient(cc);
+            email2Admin.addRecipient(cc);
+            addAdminEmailArguments(email2Admin, mailType, dso, downloadLink,
+                                        clarinLicense, context, extraMetadata, itemHandle);
+            try {
+                email2Admin.send();
+            } catch (MessagingException e) {
+                // The user already has the download link, the request must not fail
+                log.error("Cannot send the notification email to admin because: " + e.getMessage());
+                boolean refusedAddress = e instanceof AddressException
+                        ? cc.equals(((AddressException) e).getRef())
+                        : e instanceof SendFailedException && !(e instanceof SMTPSendFailedException);
+                if (!refusedAddress) {
+                    break;
                 }
-                addAdminEmailArguments(email2Admin, mailType, dso, downloadLink,
-                                            clarinLicense, context, extraMetadata, itemHandle);
-
             }
-            email2Admin.send();
-        } catch (MessagingException e) {
-            log.error("Cannot send the notification email to admin because: " + e.getMessage());
-            throw new MessagingException(e.getMessage());
         }
     }
 
