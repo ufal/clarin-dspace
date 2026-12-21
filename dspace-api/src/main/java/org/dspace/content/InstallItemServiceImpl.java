@@ -35,6 +35,7 @@ import org.dspace.embargo.service.EmbargoService;
 import org.dspace.eperson.EPerson;
 import org.dspace.eperson.service.GroupService;
 import org.dspace.event.Event;
+import org.dspace.handle.service.HandleService;
 import org.dspace.identifier.Identifier;
 import org.dspace.identifier.IdentifierException;
 import org.dspace.identifier.service.IdentifierService;
@@ -79,6 +80,8 @@ public class InstallItemServiceImpl implements InstallItemService {
     protected VersioningService versioningService;
     @Autowired(required = true)
     protected VersionHistoryService versionHistoryService;
+    @Autowired(required = true)
+    protected HandleService handleService;
 
     Logger log = LogManager.getLogger(InstallItemServiceImpl.class);
 
@@ -100,6 +103,10 @@ public class InstallItemServiceImpl implements InstallItemService {
         AuthorizeException {
         Item item = is.getItem();
         Collection collection = is.getCollection();
+        // CLARIN: a handle from the submission can be older than the title, see identifiers.submission.register.
+        // Not for a researcher profile, it is not finished here.
+        boolean updateHandleMetadata = suppliedHandle == null && item.getHandle() != null
+            && itemService.getMetadataFirstValue(item, "dspace", "object", "owner", Item.ANY) == null;
         // Get map of filters to use for identifier types.
         Map<Class<? extends Identifier>, Filter> filters = FilterUtils.getIdentifierFilters(false);
         try {
@@ -130,6 +137,14 @@ public class InstallItemServiceImpl implements InstallItemService {
         if (isCollectionAllowedForSubmitterEditing(item.getOwningCollection()) &&
                 isInSubmitGroup(c, item.getSubmitter(), item.getOwningCollection())) {
             createResourcePolicy(c, item, Constants.WRITE);
+        }
+
+        if (updateHandleMetadata) {
+            try {
+                handleService.updateHandleMetadata(c, item);
+            } catch (IOException e) {
+                log.error("Cannot update the metadata of the handle {}", item.getHandle(), e);
+            }
         }
 
         return item;

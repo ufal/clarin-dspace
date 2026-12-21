@@ -7,6 +7,7 @@
  */
 package org.dspace.handle.service;
 
+import java.io.IOException;
 import java.sql.SQLException;
 import java.util.List;
 
@@ -179,6 +180,17 @@ public interface HandleService {
     public int updateHandlesWithNewPrefix(Context context, String newPrefix, String oldPrefix) throws SQLException;
 
     public void modifyHandleDSpaceObject(Context context, String handle, DSpaceObject newOwner) throws SQLException;
+
+    /**
+     * CLARIN: Send the current URL and metadata of an Item, such as its title, to the external PID service.
+     * Does nothing when the handle is not from such a service or the Item is not public.
+     *
+     * @param context DSpace context
+     * @param dso     the object with the handle
+     * @throws SQLException if a database error occurs
+     * @throws IOException  if the external PID service fails
+     */
+    public void updateHandleMetadata(Context context, DSpaceObject dso) throws SQLException, IOException;
 
     int countTotal(Context context) throws SQLException;
 
