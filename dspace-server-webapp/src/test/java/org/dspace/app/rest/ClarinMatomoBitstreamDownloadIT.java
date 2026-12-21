@@ -10,6 +10,7 @@ package org.dspace.app.rest;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.io.InputStream;
@@ -151,6 +152,14 @@ public class ClarinMatomoBitstreamDownloadIT extends AbstractControllerIntegrati
     public void resumedZipDownloadIsNotCountedAgain() throws Exception {
         getClient().perform(get("/api/core/items/" + item.getID() + "/allzip").param("handleId", item.getHandle())
                                 .header("Range", "bytes=10-"))
+                   .andExpect(status().isOk());
+
+        assertEquals(0, matomoClient.hits.size());
+    }
+
+    @Test
+    public void headRequestOfZipIsNotCounted() throws Exception {
+        getClient().perform(head("/api/core/items/" + item.getID() + "/allzip").param("handleId", item.getHandle()))
                    .andExpect(status().isOk());
 
         assertEquals(0, matomoClient.hits.size());

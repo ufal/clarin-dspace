@@ -90,7 +90,6 @@ public class ClarinMatomoBitstreamEnricherTest {
         assertEquals("Bitstream Download / Single File", decode(parameters.get("action_name")));
         assertEquals("Mozilla/5.0 (X11) #x & co", decode(parameters.get("ua")));
         assertEquals("cs,en;q=0.5", decode(parameters.get("lang")));
-        // the query can have the access token of a requested copy
         assertEquals("https://example.org/", decode(parameters.get("urlref")));
         assertEquals(HANDLE, decode(parameters.get("dimension3")));
         assertEquals("1", parameters.get("bots"));
