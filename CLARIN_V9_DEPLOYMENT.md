@@ -647,6 +647,10 @@ location = /robots.txt {
 }
 ```
 
+Check `curl -i https://repo.example.org/robots.txt` first. If the domain already has its own `robots.txt`, keep that file
+and leave this block out. The block would replace it, with the rules of the other applications on the domain. Compare its
+`/repository/...` rules with `http://127.0.0.1:4005/robots.txt` and add what is missing.
+
 The two CMDI rewrites from step 3 become:
 
 ```nginx
