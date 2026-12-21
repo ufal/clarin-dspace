@@ -25,8 +25,12 @@ import jakarta.servlet.http.HttpServletRequestWrapper;
 import org.springframework.http.HttpHeaders;
 
 /**
- * Lets a controller hide the Range header, e.g. when If-Range no longer matches.
- * Spring reads Range only after the controller has returned, so ignoring it is not enough.
+ * Hides request headers that no longer apply. Spring reads them again after the controller has returned, so it is
+ * not enough that the controller ignores them.
+ * <ul>
+ *   <li>Range, once a controller has marked the request, e.g. when If-Range no longer matches.</li>
+ *   <li>If-Unmodified-Since next to an If-Match (RFC 9110 section 13.1.4).</li>
+ * </ul>
  *
  * @see org.dspace.app.rest.utils.HttpHeadersInitializer#IGNORE_RANGE
  */
@@ -40,7 +44,9 @@ public class IgnorableRangeRequestFilter implements Filter {
     @Override
     public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
         throws IOException, ServletException {
-        if (request instanceof HttpServletRequest httpRequest && httpRequest.getHeader(HttpHeaders.RANGE) != null) {
+        if (request instanceof HttpServletRequest httpRequest
+            && (httpRequest.getHeader(HttpHeaders.RANGE) != null
+                || httpRequest.getHeader(HttpHeaders.IF_UNMODIFIED_SINCE) != null)) {
             chain.doFilter(new IgnorableRangeRequest(httpRequest), response);
         } else {
             chain.doFilter(request, response);
@@ -53,7 +59,8 @@ public class IgnorableRangeRequestFilter implements Filter {
     }
 
     /**
-     * Hides the Range header once the request has been marked with {@code IGNORE_RANGE}.
+     * Hides the Range header once the request has been marked with {@code IGNORE_RANGE}, and If-Unmodified-Since
+     * when there is an If-Match.
      */
     private static class IgnorableRangeRequest extends HttpServletRequestWrapper {
 
@@ -66,12 +73,19 @@ public class IgnorableRangeRequestFilter implements Filter {
         }
 
         private boolean hides(String headerName) {
-            return HttpHeaders.RANGE.equalsIgnoreCase(headerName) && rangeIgnored();
+            return HttpHeaders.RANGE.equalsIgnoreCase(headerName) && rangeIgnored()
+                || HttpHeaders.IF_UNMODIFIED_SINCE.equalsIgnoreCase(headerName)
+                    && super.getHeader(HttpHeaders.IF_MATCH) != null;
         }
 
         @Override
         public String getHeader(String name) {
             return hides(name) ? null : super.getHeader(name);
+        }
+
+        @Override
+        public long getDateHeader(String name) {
+            return hides(name) ? -1 : super.getDateHeader(name);
         }
 
         @Override
@@ -81,9 +95,6 @@ public class IgnorableRangeRequestFilter implements Filter {
 
         @Override
         public Enumeration<String> getHeaderNames() {
-            if (!rangeIgnored()) {
-                return super.getHeaderNames();
-            }
             List<String> names = Collections.list(super.getHeaderNames());
             names.removeIf(this::hides);
             return Collections.enumeration(names);
