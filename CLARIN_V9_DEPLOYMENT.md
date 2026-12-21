@@ -231,7 +231,8 @@ Keep the file order. The repo's `docker/docker-compose-rest.yml` defines the net
 it comes after `docker-compose-dist.yml`. `docker-compose-dist.yml` runs the production UI; the repo's
 `docker/docker-compose.yml` is the dev one and is not used here.
 
-The first start creates the database schema. The backend answers after a minute or two:
+The first start creates the database schema. The backend answers after a few minutes. With another `HOST_IP` use that
+address here and in nginx:
 
 ```sh
 curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8085/server/api
@@ -358,7 +359,7 @@ The values come from the v7 files:
 | `JAVA_OPTS` | `JAVA_TOOL_OPTIONS` in the overlay |
 | `DSPACE_REST_IMAGE`, `DSPACE_UI_IMAGE`, `DSPACE_SOLR_IMAGE` | `DOCKER_OWNER` and `DSPACE_VER` |
 | `S3_*` | the same names, only `S3_PATH_STYLE_ACCESS` is gone |
-| `docker/local.cfg` | copy it to `INSTANCE_DIR` and compare it with step 1. Keep the handle prefixes of v7 |
+| `docker/local.cfg` | copy it to `INSTANCE_DIR` and compare it with step 1. Keep `handle.prefix` and `handle.canonical.prefix` of v7 |
 | `docker/config.prod.yml` | copy it to `INSTANCE_DIR` and rename the settings below |
 
 In `config.prod.yml` rename `universal` to `ssr` and `defaultLanguage` to `fallbackLanguage`. Remove `matomo`: v9 takes
@@ -380,11 +381,16 @@ folder of the host, add it to `volumes` of the `dspace` service in the overlay:
 
 ### Try it first
 
-Do all the steps once as a trial and write down how long they take. The copy stops v7 here too, so start it again when
-the data is copied (`docker start`, see [Go back](#go-back-to-767)). For the trial use another host name in `.env` and
-in nginx. Set `mail.server.disabled = true` in `local.cfg` and leave `lr.pid.service.user` and
-`lr.pid.service.pass` empty, so that the trial sends no mail and registers no handles. With S3, v7 and v9 use the same
-bucket, so give the trial a copy of it.
+Do the steps once as a trial and write down how long they take. Leave out the cron jobs and the Handle ports, v7 still
+needs them. The copy stops v7 in the trial too. Start v7 again when the data is copied (`docker start`, see
+[Go back](#go-back-to-767)).
+
+The trial must not send mail, register handles or change the files of v7:
+
+- Use another host name in `.env` and in nginx.
+- Set `mail.server.disabled = true`, `matomo.enabled = false` and `matomo.track.enabled = false` in `local.cfg`. Leave
+  `lr.pid.service.user` and `lr.pid.service.pass` empty.
+- With S3 use a copy of the bucket, otherwise v7 and v9 share one.
 
 After the trial remove its containers and volumes, the real upgrade needs empty ones. This is the only time to use
 `-v`. The first command must print the v9 project:
@@ -394,7 +400,8 @@ $DC config | head -1
 $DC down -v
 ```
 
-If the v9 assetstore is in a folder of the host, empty that folder too.
+If the v9 assetstore is in a folder of the host, empty that folder too. Then put the production values back: the host
+name in `.env` and nginx, `S3_BUCKET`, and the settings above in `local.cfg`.
 
 ### Copy the data, downtime starts
 
@@ -423,6 +430,13 @@ $DC pull
 $DC up --no-start --no-build
 ```
 
+Change these lines of the script below if you need to:
+
+- Leave out the `handle_server` line when v7 has no Handle server, and the `assetstore` line when all files are in S3.
+- When an assetstore is in a folder of the host, v7 or v9, write the full path of the folder instead of the volume name.
+- With many files, run the `assetstore` line once now, while v7 still runs. The second copy then takes only the new
+  files.
+
 Now stop v7 and copy its data:
 
 ```sh
@@ -443,11 +457,14 @@ echo "Data copied"
 )
 ```
 
-The last line must be `Data copied`. The script stops at the first error, also when there is nothing to copy:
+The last line must be `Data copied`. The script stops at the first error, also when there is nothing to copy. If that
+happened after the restore began, remove the new database before you run it again:
 
-- Leave out the `handle_server` line when v7 has no Handle server, and the `assetstore` line when all files are in S3.
-- When an assetstore is in a folder of the host, v7 or v9, write the full path of the folder instead of the volume name.
-- With many files, run the `assetstore` line once while v7 still runs. The second copy then takes only the new files.
+```sh
+$DC rm -sf dspacedb
+docker volume rm ${NEW}_pgdata
+$DC up --no-start --no-build
+```
 
 The server runs as user `dspace` with uid 1100 and Solr with uid 8983, so the copies must belong to them.
 
@@ -468,17 +485,18 @@ docker exec dspace$N /dspace/bin/dspace index-discovery -b
 docker exec dspace$N /dspace/bin/dspace oai import -c
 ```
 
-The administrators come from v7.
+The administrators come from v7. If you use the Solr authority index, build it with `dspace index-authority`.
 
 ### Check, then open the site
 
-Both databases still run, so compare them. The two lines must be the same:
+Both databases still run, so compare them. The two lines must be the same, unless v7 is in use again during a trial:
 
 ```sh
 for db in dspacedb$OLD dspacedb$N; do docker exec $db psql -U dspace -At -c "SELECT (SELECT count(*) FROM item WHERE in_archive), (SELECT count(*) FROM bitstream WHERE NOT deleted), (SELECT count(*) FROM eperson), (SELECT count(*) FROM handle)"; done
 ```
 
-`numFound`, the number of records in the statistics, must be the same too. Start Solr of v7 again for that:
+`numFound`, the number of records in the statistics, must be the same too. Start Solr of v7 again for that and
+wait until it answers, up to a minute:
 
 ```sh
 docker start dspacesolr$OLD
@@ -497,8 +515,8 @@ sure that you stay on v9: it deletes files in the bucket, and v7 needs them if y
 ### If Solr 9 cannot open the statistics
 
 Solr 9 opens an index that Solr 8 created. If an older Solr created it, the log of the v9 Solr shows
-`IndexFormatTooOldException`. Then move the records through files. Start Solr and the server of v7 again, but not
-its UI, and export them:
+`IndexFormatTooOldException`. Then move the records through files. Do this before you publish the Handle ports. Start
+Solr and the server of v7 again, but not its UI. Wait until Solr answers, then export them:
 
 ```sh
 docker start dspacesolr$OLD dspace$OLD
@@ -506,7 +524,7 @@ docker exec dspace$OLD /dspace/bin/dspace solr-export-statistics -d /tmp/statist
 docker cp dspace$OLD:/tmp/statistics ./statistics
 ```
 
-Remove the copied core, start Solr with an empty one and import the files:
+Remove the copied core and start Solr with an empty one. Wait again, then import the files:
 
 ```sh
 $DC stop dspacesolr
@@ -518,7 +536,7 @@ docker exec dspace$N /dspace/bin/dspace solr-import-statistics -d /tmp/statistic
 
 ### Go back to 7.6.7
 
-The v7 volumes did not change, so stop v9 and start v7:
+The v7 volumes did not change, so stop v9 and start v7. In a new shell set `DC` and `OLD` first:
 
 ```sh
 $DC stop
@@ -534,13 +552,14 @@ migrations there.
 ## 6. Shibboleth
 
 Shibboleth login is **on by default** (`clarin-dspace.cfg` lists `ClarinShibAuthentication`). It reads the user from
-request headers. Their names are in `authentication-shibboleth.cfg` and `clarin-dspace.cfg`: `eppn`, `persistent-id`,
-`mail`, `givenName`, `sn`, `entitlement`, `SHIB-SCOPED-AFFILIATION` and `Shib-Identity-Provider`.
+request headers, for example `eppn`, `mail` and `entitlement`. All names are in `authentication-shibboleth.cfg` and
+`clarin-dspace.cfg`.
 
 - **No SP in front:** turn Shibboleth off in `local.cfg` (shown above). Password login still works.
-- **With an SP:** keep the Shibboleth part of your v7 nginx, see
-  [Using Nginx](https://github.com/ufal/clarin-dspace/wiki/Using-Nginx#shibboleth). The proxy removes these headers
-  from every client request, the SP sets them, and `/server/api/authn/shibboleth` goes through the SP.
+- **With an SP:** keep the Shibboleth part of your v7 nginx. The proxy removes all headers listed in
+  [Using Nginx](https://github.com/ufal/clarin-dspace/wiki/Using-Nginx#shibboleth) from every client request, the SP
+  sets them, and `/server/api/authn/shibboleth` goes through the SP. If you added a header to the configuration, add it
+  to that list too.
 
 ## 7. Handle server
 
@@ -562,7 +581,7 @@ The registry sends requests to port 2641. Publish it in one of two ways, and por
 if you use it:
 
 - **Nginx already forwards 2641**, as in the
-  [UFAL wiki](https://github.com/ufal/clarin-dspace/wiki/Handle-server-setup): publish a free port of the host and
+  [UFAL wiki](https://github.com/ufal/clarin-dspace/wiki/Handle-server-setup): publish a free port of the host, for example 2645, and
   change the nginx `stream` block to it. Add to `ports` of the `dspace` service in `docker-compose-rest.yml`:
 
   ```yaml
