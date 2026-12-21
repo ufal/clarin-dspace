@@ -20,8 +20,7 @@ Please see the Flyway Documentation for more information: http://flywaydb.org/
 
 ## Rules for our migrations
 
-These rules hold for this directory and for `../h2`. The `Released migrations` check in CI fails a PR that breaks
-the first one.
+These rules hold for this directory and for `../h2`.
 
 * Never rename, change or delete a released migration, not even its comments. Flyway stores the version, the name and
   the checksum of every migration it ran. If they differ from the file, `database migrate` fails on an existing

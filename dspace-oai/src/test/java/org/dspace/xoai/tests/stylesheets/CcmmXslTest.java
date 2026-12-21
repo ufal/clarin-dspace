@@ -2371,8 +2371,6 @@ public class CcmmXslTest extends AbstractXSLTest {
             .withNamespace("xml", XML_NS);
     }
 
-    // ---- dataquest-dev/dspace-customers#1164 ----
-
     private static final String KOVAR =
         "<field name=\"value\">Tomas;Kovar;kovar@example.org;Example University</field>";
     private static final String CONTACT_PERSON = "//ccmm:terms_of_use/ccmm:contact_point/ccmm:person";
