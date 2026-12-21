@@ -544,7 +544,7 @@ public class ClarinLicenseRestRepositoryIT extends AbstractControllerIntegration
 
     /**
      * PUT /api/core/items/{uuid}/bundles?licenseID= moves every ORIGINAL bitstream from its license to the new one
-     * and writes the dc.rights metadata of the item; an unknown id (-1) only detaches.
+     * and writes the dc.rights metadata of the item; the id -1 only detaches.
      */
     @Test
     public void updateLicenseForBundleAttachesAndDetachesLicense() throws Exception {
@@ -584,7 +584,7 @@ public class ClarinLicenseRestRepositoryIT extends AbstractControllerIntegration
             Assert.assertEquals(firstCLicense.getID(), mappings.get(0).getLicense().getID());
         }
 
-        // an unknown license id only detaches the current license
+        // the id -1 only detaches the current license
         getClient(tokenAdmin).perform(put(itemUri + "/bundles").param("licenseID", "-1"))
                 .andExpect(status().isOk());
         getClient(tokenAdmin).perform(get(itemUri))
@@ -596,6 +596,37 @@ public class ClarinLicenseRestRepositoryIT extends AbstractControllerIntegration
             Assert.assertTrue(clarinLicenseResourceMappingService.findByBitstreamUUID(context, bitstream.getID())
                     .isEmpty());
         }
+    }
+
+    /**
+     * When the new license does not exist anymore, the item keeps its current license.
+     */
+    @Test
+    public void updateLicenseForBundleKeepsLicenseWhenNewOneDoesNotExist() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Collection col = CollectionBuilder.createCollection(context, parentCommunity).withName("Bundle col").build();
+        Item item = ItemBuilder.createItem(context, col).withTitle("Item with license").build();
+        Bitstream bitstream = BitstreamBuilder.createBitstream(context, item, toInputStream("test", UTF_8))
+                .withName("file.txt")
+                .build();
+        context.restoreAuthSystemState();
+        String tokenAdmin = getAuthToken(admin.getEmail(), password);
+        String itemUri = "/api/core/items/" + item.getID();
+        getClient(tokenAdmin).perform(put(itemUri + "/bundles")
+                        .param("licenseID", String.valueOf(firstCLicense.getID())))
+                .andExpect(status().isOk());
+
+        getClient(tokenAdmin).perform(put(itemUri + "/bundles")
+                        .param("licenseID", String.valueOf(Integer.MAX_VALUE)))
+                .andExpect(status().isUnprocessableEntity());
+
+        getClient(tokenAdmin).perform(get(itemUri))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.metadata['dc.rights'][0].value", is(firstCLicense.getName())));
+        List<ClarinLicenseResourceMapping> mappings =
+                clarinLicenseResourceMappingService.findByBitstreamUUID(context, bitstream.getID());
+        Assert.assertEquals(1, mappings.size());
+        Assert.assertEquals(firstCLicense.getID(), mappings.get(0).getLicense().getID());
     }
 
     /**
