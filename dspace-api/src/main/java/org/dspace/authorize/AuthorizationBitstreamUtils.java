@@ -157,6 +157,14 @@ public class AuthorizationBitstreamUtils {
     }
 
     /**
+     * Whether a Clarin license applies to the bitstream, its own or the one of its ORIGINAL source file.
+     */
+    public boolean hasClarinLicense(Context context, Bitstream bitstream) throws SQLException {
+        return CollectionUtils.isNotEmpty(clarinLicenseResourceMappingService.findByBitstreamUUID(context,
+                getLicenseSource(context, bitstream).getID()));
+    }
+
+    /**
      * The bitstream whose Clarin license governs access to the given bitstream.
      * <ul>
      *     <li>A bitstream with its own license mapping: itself.</li>

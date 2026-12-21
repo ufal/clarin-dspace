@@ -20,6 +20,7 @@ import org.dspace.authorize.AuthorizationBitstreamUtils;
 import org.dspace.authorize.AuthorizeException;
 import org.dspace.content.Bitstream;
 import org.dspace.content.service.BitstreamService;
+import org.dspace.core.Constants;
 import org.dspace.core.Context;
 import org.dspace.services.ConfigurationService;
 import org.dspace.services.RequestService;
@@ -30,8 +31,8 @@ import org.springframework.stereotype.Component;
 /**
  * Decides whether a request-a-copy access token may authorize a bitstream download.
  * <p>
- * The token opens only bitstreams of the item of its request, and the CLARIN licence still applies, the same
- * check a download without a token goes through.
+ * The token opens only bitstreams of the item of its request, no internal formats (the deposit licence), and the
+ * CLARIN licence still applies, the same check a download without a token goes through.
  *
  * @author Milan Majchrak (milan.majchrak at dataquest.sk)
  */
@@ -118,7 +119,8 @@ public class ClarinBitstreamAccessTokenSecurityBean {
     /**
      * The request-a-copy part of {@link #authorizeAccessToken}, without the CLARIN licence: the request is
      * accepted, the token matches and has not expired, the request covers this bitstream, and the bitstream
-     * belongs to the item of the request.
+     * belongs to the item of the request and has no internal format. A token for all files opens only the files of
+     * the ORIGINAL bundle, the same files that are sent as attachments.
      *
      * @param context DSpace context
      * @param bitstream bitstream the token is used for
@@ -135,6 +137,17 @@ public class ClarinBitstreamAccessTokenSecurityBean {
                 .anyMatch(bundle -> bundle.getItems().contains(requestItem.getItem()));
         if (!inRequestedItem) {
             throw new AuthorizeException("The access token belongs to another item than bitstream "
+                    + bitstream.getID());
+        }
+        boolean inOriginalBundleOfTheItem = bitstream.getBundles().stream()
+                .anyMatch(bundle -> Constants.CONTENT_BUNDLE_NAME.equals(bundle.getName())
+                        && bundle.getItems().contains(requestItem.getItem()));
+        if (requestItem.isAllfiles() && !inOriginalBundleOfTheItem) {
+            throw new AuthorizeException("The access token for all files does not open bitstream "
+                    + bitstream.getID());
+        }
+        if (bitstream.getFormat(context).isInternal()) {
+            throw new AuthorizeException("The access token does not open the internal bitstream "
                     + bitstream.getID());
         }
     }

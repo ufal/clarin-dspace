@@ -20,6 +20,7 @@ import jakarta.annotation.ManagedBean;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import jakarta.mail.MessagingException;
+import org.apache.commons.text.StringEscapeUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.dspace.app.requestitem.service.RequestItemService;
@@ -93,7 +94,7 @@ public class RequestItemEmailNotifier {
         }
         email.setReplyTo(ri.getReqEmail()); // Requester's address
 
-        email.addArgument(ri.getReqName()); // {0} Requester's name
+        email.addArgument(plainText(ri.getReqName())); // {0} Requester's name
 
         email.addArgument(ri.getReqEmail()); // {1} Requester's address
 
@@ -104,7 +105,7 @@ public class RequestItemEmailNotifier {
 
         email.addArgument(ri.getItem().getName()); // {4} requested item's title
 
-        email.addArgument(ri.getReqMessage()); // {5} message from requester
+        email.addArgument(plainText(ri.getReqMessage())); // {5} message from requester
 
         email.addArgument(responseLink); // {6} Link back to DSpace for action
 
@@ -196,7 +197,7 @@ public class RequestItemEmailNotifier {
         }
 
         // Build an email back to the requester.
-        email.addArgument(ri.getReqName()); // {0} requestor's name
+        email.addArgument(plainText(ri.getReqName())); // {0} requestor's name
         email.addArgument(handleService.getCanonicalForm(ri.getItem().getHandle())); // {1} URL of the requested Item
         email.addArgument(ri.getItem().getName()); // {2} title of the requested Item
         email.addArgument(grantorName);     // {3} name of the grantor
@@ -208,6 +209,15 @@ public class RequestItemEmailNotifier {
         List<InputStream> bitstreamInputStreams = new ArrayList<>();
         try {
             if (ri.isAccept_request()) {
+                Bitstream requested = ri.getBitstream();
+                // Defence in depth: never send a bitstream that does not belong to the requested item, nor an
+                // internal format, neither as a link nor as an attachment.
+                if (!ri.isAllfiles() && (requested == null || requested.getFormat(context).isInternal()
+                        || !belongsToItem(requested, ri.getItem()))) {
+                    LOG.warn(LogHelper.getHeader(context, "refused_send_requestItem", "request_id={},bitstream_id={}"),
+                            ri.getID(), requested == null ? "null" : requested.getID());
+                    throw new IOException("Refused to send the requested bitstream");
+                }
                 if (ri.getAccess_token() != null) {
                     // {6} secure access link
                     email.addArgument(configurationService.getProperty("dspace.ui.url")
@@ -243,33 +253,18 @@ public class RequestItemEmailNotifier {
                             }
                         }
                     } else {
-                        Bitstream bitstream = ri.getBitstream();
-                        // Defence in depth: never attach a bitstream that does not belong to
-                        // the requested item, nor an internal format. A malicious request that
-                        // names a foreign bitstream must not leak the file on approval.
-                        if (bitstream != null
-                                && !bitstream.getFormat(context).isInternal()
-                                && belongsToItem(bitstream, ri.getItem())) {
-                            //#8636 Anyone receiving the email can respond to the request
-                            // without authenticating into DSpace
-                            context.turnOffAuthorisationSystem();
-                            try {
-                                InputStream is = bitstreamService.retrieve(context, bitstream);
-                                email.addAttachment(
-                                        is,
-                                        bitstream.getName(),
-                                        bitstream.getFormat(context).getMIMEType());
-                                bitstreamInputStreams.add(is);
-                            } finally {
-                                context.restoreAuthSystemState();
-                            }
-                        } else {
-                            LOG.warn(LogHelper.getHeader(context,
-                                    "refused_attach_requestItem",
-                                    "request_id={},bitstream_id={}"),
-                                    ri.getID(),
-                                    bitstream == null ? "null" : bitstream.getID());
-                            throw new IOException("Refused to attach the requested bitstream");
+                        //#8636 Anyone receiving the email can respond to the request
+                        // without authenticating into DSpace
+                        context.turnOffAuthorisationSystem();
+                        try {
+                            InputStream is = bitstreamService.retrieve(context, requested);
+                            email.addAttachment(
+                                    is,
+                                    requested.getName(),
+                                    requested.getFormat(context).getMIMEType());
+                            bitstreamInputStreams.add(is);
+                        } finally {
+                            context.restoreAuthSystemState();
                         }
                     }
                 }
@@ -294,6 +289,16 @@ public class RequestItemEmailNotifier {
         }
         LOG.info(LogHelper.getHeader(context,
                 "sent_attach_requestItem", "request_id={}"), ri.getID());
+    }
+
+    /**
+     * The name and the message of the requester are stored HTML-escaped, the mails are plain text.
+     *
+     * @param escaped the stored value.
+     * @return the text as the requester wrote it.
+     */
+    private String plainText(String escaped) {
+        return StringEscapeUtils.unescapeHtml4(escaped);
     }
 
     /**

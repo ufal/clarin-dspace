@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.TimeZone;
@@ -27,6 +28,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.dspace.app.requestitem.dao.RequestItemDAO;
 import org.dspace.app.requestitem.service.RequestItemService;
+import org.dspace.authorize.AuthorizationBitstreamUtils;
 import org.dspace.authorize.AuthorizeException;
 import org.dspace.authorize.ResourcePolicy;
 import org.dspace.authorize.service.AuthorizeService;
@@ -69,12 +71,15 @@ public class RequestItemServiceImpl implements RequestItemService {
     @Autowired
     protected ConfigurationService configurationService;
 
+    @Autowired
+    protected AuthorizationBitstreamUtils authorizationBitstreamUtils;
+
     /**
      * Always set UTC for dateMathParser for consistent database date handling
      */
     static DateMathParser dateMathParser = new DateMathParser(TimeZone.getTimeZone("UTC"));
 
-    private static final int DEFAULT_MINIMUM_FILE_SIZE = 20;
+    private static final int DEFAULT_MINIMUM_FILE_SIZE = 0;
 
     protected RequestItemServiceImpl() {
 
@@ -112,48 +117,10 @@ public class RequestItemServiceImpl implements RequestItemService {
         requestItem.setReqMessage(reqMessage);
         requestItem.setRequest_date(Instant.now());
 
-        // If the 'link' feature is enabled and the filesize threshold is met, pre-generate access token now
-        // so it can be previewed by approver and so Angular and REST services can use the existence of this token
-        // as an indication of which delivery method to use.
+        // Pre-generate the access token now, so it can be previewed by approver and so Angular and REST services can
+        // use the existence of this token as an indication of which delivery method to use.
         // Access period will be created upon actual approval.
-        if (configurationService.getBooleanProperty("request.item.grant.link", false)) {
-            // The 'send link' feature is enabled, is the file(s) requested over the size threshold (megabytes as int)?
-            // Default is 20MB minimum. For inspection purposes we convert to bytes.
-            long minimumSize = configurationService.getLongProperty(
-                    "request.item.grant.link.filesize", DEFAULT_MINIMUM_FILE_SIZE) * 1024 * 1024;
-            // If we have a single bitstream, we will initialise the "minimum threshold reached" correctly
-            boolean minimumSizeThresholdReached = (null != bitstream && bitstream.getSizeBytes() >= minimumSize);
-            // If all files (and presumably no min reached since bitstream should be null), we look for ANY >= min size
-            if (!minimumSizeThresholdReached && allFiles) {
-                // Iterate bitstream and inspect file sizes. At each loop iteration we will break out if the min
-                // was already reached.
-                String[] bundleNames = configurationService.getArrayProperty("request.item.grant.link.bundles",
-                        new String[]{"ORIGINAL"});
-                for (String bundleName : bundleNames) {
-                    if (!minimumSizeThresholdReached) {
-                        for (Bundle bundle : item.getBundles(bundleName)) {
-                            if (null != bundle && !minimumSizeThresholdReached) {
-                                for (Bitstream bitstreamToCheck : bundle.getBitstreams()) {
-                                    if (bitstreamToCheck.getSizeBytes() >= minimumSize) {
-                                        minimumSizeThresholdReached = true;
-                                        break;
-                                    }
-                                }
-
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Now, only generate and set an access token if the minimum file size threshold was reached.
-            // Otherwise, an email attachment will still be used.
-            // From now on, the existence of an access token in the RequestItem indicates that a web link should be
-            // sent instead of attaching file(s) as an attachment.
-            if (minimumSizeThresholdReached) {
-                requestItem.setAccess_token(Utils.generateHexKey());
-            }
-        }
+        addAccessTokenIfSentAsLink(context, requestItem);
 
         // Save the request item
         requestItemDAO.save(context, requestItem);
@@ -163,6 +130,55 @@ public class RequestItemServiceImpl implements RequestItemService {
 
         // Return the approver token
         return requestItem.getToken();
+    }
+
+    @Override
+    public void addAccessTokenIfSentAsLink(Context context, RequestItem requestItem) throws SQLException {
+        if (requestItem.getAccess_token() == null && isSentAsLink(context, requestItem)) {
+            requestItem.setAccess_token(Utils.generateHexKey());
+        }
+    }
+
+    /**
+     * Whether the requested files are sent as a link: when one of them reaches the configured size, and always
+     * when one of them has a CLARIN license, because the license is agreed to on the download page.
+     */
+    private boolean isSentAsLink(Context context, RequestItem requestItem) throws SQLException {
+        if (reachesLinkFileSize(requestItem)) {
+            return true;
+        }
+        for (Bitstream bitstream : getRequestedBitstreams(requestItem, "ORIGINAL")) {
+            if (authorizationBitstreamUtils.hasClarinLicense(context, bitstream)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean reachesLinkFileSize(RequestItem requestItem) {
+        if (!configurationService.getBooleanProperty("request.item.grant.link", false)) {
+            return false;
+        }
+        // The threshold is in megabytes, 0 means that every file is sent as a link
+        long minimumSize = configurationService.getLongProperty(
+                "request.item.grant.link.filesize", DEFAULT_MINIMUM_FILE_SIZE) * 1024 * 1024;
+        String[] bundleNames = configurationService.getArrayProperty("request.item.grant.link.bundles",
+                new String[]{"ORIGINAL"});
+        return getRequestedBitstreams(requestItem, bundleNames).stream()
+                .anyMatch(bitstream -> bitstream.getSizeBytes() >= minimumSize);
+    }
+
+    private List<Bitstream> getRequestedBitstreams(RequestItem requestItem, String... bundleNames) {
+        if (!requestItem.isAllfiles()) {
+            return requestItem.getBitstream() == null ? List.of() : List.of(requestItem.getBitstream());
+        }
+        List<Bitstream> bitstreams = new ArrayList<>();
+        for (String bundleName : bundleNames) {
+            for (Bundle bundle : requestItem.getItem().getBundles(bundleName)) {
+                bitstreams.addAll(bundle.getBitstreams());
+            }
+        }
+        return bitstreams;
     }
 
     @Override

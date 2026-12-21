@@ -118,6 +118,9 @@ public class RequestItemEmailNotifierTest
         requestItemEmailNotifier.configurationService = configurationService;
         requestItemEmailNotifier.handleService = handleService;
         requestItemEmailNotifier.requestItemService = requestItemService;
+
+        // Files under 20 MB are sent as attachments
+        configurationService.setProperty("request.item.grant.link.filesize", 20);
     }
 
     @AfterClass
@@ -125,15 +128,41 @@ public class RequestItemEmailNotifierTest
         // AbstractUnitTest doesn't do this for us.
         AbstractBuilder.cleanupObjects();
         AbstractBuilder.destroy();
+        configurationService.setProperty("request.item.grant.link.filesize", 0);
     }
 
     /**
-     * Test of sendRequest method, of class RequestItemEmailNotifier.
+     * The approver reads the name and the message as the requester wrote them,
+     * although they are stored HTML-escaped.
+     *
      * @throws Exception passed through.
      */
-    @Ignore
     @Test
     public void testSendRequest() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Community com = CommunityBuilder.createCommunity(context)
+                .withName("Top Community")
+                .build();
+        Collection col = CollectionBuilder.createCollection(context, com)
+                .build();
+        Item item = ItemBuilder.createItem(context, col)
+                .withTitle("Test Item")
+                .build();
+        context.restoreAuthSystemState();
+
+        RequestItem ri = new RequestItem();
+        ri.setItem(item);
+        ri.setAllfiles(true);
+        ri.setReqEmail(REQUESTOR_ADDRESS);
+        ri.setReqName("Conan O&#39;Brien");
+        ri.setReqMessage("I need &quot;this&quot; &amp; that");
+        useTestTransport();
+
+        requestItemEmailNotifier.sendRequest(context, ri, "http://localhost:4000/request-a-copy/token");
+
+        String content = (String) JavaMailTestTransport.getMessage().getContent();
+        assertThat(content, containsString("named Conan O'Brien and"));
+        assertThat(content, containsString("\"I need \"this\" & that\""));
     }
 
     /**

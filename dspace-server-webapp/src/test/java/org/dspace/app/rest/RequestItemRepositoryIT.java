@@ -651,6 +651,14 @@ public class RequestItemRepositoryIT
 
     @Test
     public void approvalWithBitstreamOfAnotherItemIsNotRecorded() throws Exception {
+        assertApprovalWithBitstreamOfAnotherItemIsNotRecorded();
+
+        // The same when the file is sent as an attachment
+        configurationService.setProperty("request.item.grant.link.filesize", 20);
+        assertApprovalWithBitstreamOfAnotherItemIsNotRecorded();
+    }
+
+    private void assertApprovalWithBitstreamOfAnotherItemIsNotRecorded() throws Exception {
         context.turnOffAuthorisationSystem();
         Item otherItem;
         try {
