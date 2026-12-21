@@ -150,6 +150,18 @@ public class CachingOrcidRestConnectorTest extends AbstractDSpaceTest {
     }
 
     @Test
+    public void search_orcidUnreachable() throws IOException {
+        sut.forceAccessToken(sandboxToken);
+        try (MockWebServer server = new MockWebServer()) {
+            sut.setApiURL(server.url("/v3.0").toString());
+        }
+        // the server is closed now, so the connection is refused
+
+        assertFalse(sut.search("joh", 0, 1).isOk());
+        assertNull(sut.getLabel(orcid));
+    }
+
+    @Test
     public void testCachable() throws IOException {
         CachingOrcidRestConnector c = new DSpace().getServiceManager().getServiceByName(
                 "CachingOrcidRestConnector", CachingOrcidRestConnector.class);

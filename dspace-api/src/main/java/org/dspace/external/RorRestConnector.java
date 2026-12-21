@@ -11,9 +11,11 @@ import java.io.InputStream;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.ws.rs.ProcessingException;
 import jakarta.ws.rs.client.Client;
 import jakarta.ws.rs.client.ClientBuilder;
 import jakarta.ws.rs.core.Response;
@@ -47,7 +49,10 @@ public class RorRestConnector {
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
-    private static final Client client = ClientBuilder.newClient();
+    private static final Client client = ClientBuilder.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build();
 
     private String apiUrl;
     private String clientId;
@@ -155,6 +160,8 @@ public class RorRestConnector {
                     log.error("Error during search", e);
                 }
             }
+        } catch (ProcessingException e) {
+            log.warn("ROR did not answer: {}", e.getMessage());
         }
         return new Choices(true);
     }
@@ -177,6 +184,8 @@ public class RorRestConnector {
                     log.error("Error during search", e);
                 }
             }
+        } catch (ProcessingException e) {
+            log.warn("ROR did not answer: {}", e.getMessage());
         }
 
         return new Choices(true);
@@ -192,6 +201,8 @@ public class RorRestConnector {
                     log.error("Error during search", e);
                 }
             }
+        } catch (ProcessingException e) {
+            log.warn("ROR did not answer: {}", e.getMessage());
         }
         return null;
     }
