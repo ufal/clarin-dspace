@@ -151,6 +151,67 @@ public class ClarinDiscoveryRestControllerIT extends AbstractControllerIntegrati
     }
 
     /**
+     * The Type link on the item page and old bookmarks use {@code f.type}.
+     */
+    @Test
+    public void typeFilterReadsAllTypeFields() throws Exception {
+        context.turnOffAuthorisationSystem();
+
+        parentCommunity = CommunityBuilder.createCommunity(context)
+                .withName("Parent Community").build();
+
+        Collection col1 = CollectionBuilder.createCollection(context, parentCommunity)
+                .withName("Collection 1").build();
+
+        ItemBuilder.createItem(context, col1)
+                .withTitle("Item with dc.type")
+                .withType("corpus")
+                .build();
+
+        ItemBuilder.createItem(context, col1)
+                .withTitle("Second item with dc.type")
+                .withType("corpus")
+                .build();
+
+        ItemBuilder.createItem(context, col1)
+                .withTitle("Item with edm.type")
+                .withMetadata("edm", "type", null, "TEXT")
+                .build();
+
+        ItemBuilder.createItem(context, col1)
+                .withTitle("Item with a media type")
+                .withMetadata("metashare", "ResourceInfo#ContentInfo", "mediaType", "audio")
+                .build();
+
+        context.restoreAuthSystemState();
+
+        getClient().perform(get("/api/discover/facets/type")
+                        .param("configuration", "items"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$._embedded.values[*].label", Matchers.contains("corpus", "audio", "TEXT")))
+                .andExpect(jsonPath("$._embedded.values[*].count", Matchers.contains(2, 1, 1)));
+
+        getClient().perform(get("/api/discover/search/objects")
+                        .param("f.type", "corpus,equals"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$._embedded.searchResult.page.totalElements", is(2)));
+
+        getClient().perform(get("/api/discover/search/objects")
+                        .param("configuration", "items")
+                        .param("f.type", "TEXT,equals"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$._embedded.searchResult._embedded.objects", Matchers.contains(
+                        SearchResultMatcher.matchOnItemName("item", "items", "Item with edm.type"))));
+    }
+
+    @Test
+    public void defaultSearchCanSortByAccessionDate() throws Exception {
+        getClient().perform(get("/api/discover/search/objects")
+                        .param("sort", "dc.date.accessioned,DESC"))
+                .andExpect(status().isOk());
+    }
+
+    /**
      * The scope selector sends no {@code configuration} parameter, so its request runs against the default
      * discovery configuration. A default filter query that keeps items only empties that selector.
      */
