@@ -46,6 +46,9 @@ public class ClarinLogFilesTest extends AbstractDSpaceTest {
 
         assertRollsTo(config, "org.dspace", "${log.dir}/dspace.log");
         assertRollsTo(config, DOWNLOAD_LOGGER, "${log.dir}/file_downloads.log");
+        // a name with a line break must stay on one line
+        assertEquals("%d %enc{%m}{CRLF}%n",
+                     xPath.evaluate("//Appender[contains(@fileName, 'file_downloads')]/Layout/@pattern", config));
     }
 
     private void assertRollsTo(Document config, String logger, String fileName) throws Exception {
