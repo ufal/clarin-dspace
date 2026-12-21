@@ -21,6 +21,7 @@ import org.dspace.content.Item;
 import org.dspace.content.service.BitstreamService;
 import org.dspace.matomo.factory.MatomoRequestDetailsEnricher;
 import org.dspace.matomo.model.MatomoRequestDetails;
+import org.dspace.service.ClientInfoService;
 import org.dspace.services.ConfigurationService;
 import org.dspace.usage.UsageEvent;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -38,11 +39,14 @@ public class ClarinMatomoBitstreamEnricher implements MatomoRequestDetailsEnrich
 
     private final ConfigurationService configurationService;
     private final BitstreamService bitstreamService;
+    private final ClientInfoService clientInfoService;
 
     public ClarinMatomoBitstreamEnricher(@Autowired ConfigurationService configurationService,
-                                         @Autowired BitstreamService bitstreamService) {
+                                         @Autowired BitstreamService bitstreamService,
+                                         @Autowired ClientInfoService clientInfoService) {
         this.configurationService = configurationService;
         this.bitstreamService = bitstreamService;
+        this.clientInfoService = clientInfoService;
     }
 
     @Override
@@ -68,6 +72,7 @@ public class ClarinMatomoBitstreamEnricher implements MatomoRequestDetailsEnrich
         return details.addParameter("idsite", siteId)
                       .addParameter("url", encode(url))
                       .addParameter("action_name", encode(actionName))
+                      .addParameter("cip", clientIp(request))
                       .addParameter("ua", encodeHeader(request, "User-Agent"))
                       .addParameter("lang", encodeHeader(request, "Accept-Language"))
                       .addParameter("urlref", encodeHeader(request, "Referer"))
@@ -84,6 +89,14 @@ public class ClarinMatomoBitstreamEnricher implements MatomoRequestDetailsEnrich
             log.error("Cannot find the item of the bitstream {}", bitstream.getID(), e);
             return null;
         }
+    }
+
+    /**
+     * Matomo refuses the whole hit when the address of the visitor comes without a token.
+     */
+    private String clientIp(HttpServletRequest request) {
+        return StringUtils.isBlank(configurationService.getProperty("matomo.async-client.token"))
+            ? "" : clientInfoService.getClientIp(request);
     }
 
     private static String encodeHeader(HttpServletRequest request, String name) {

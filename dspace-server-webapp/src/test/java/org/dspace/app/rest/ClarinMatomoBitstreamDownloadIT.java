@@ -50,6 +50,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 public class ClarinMatomoBitstreamDownloadIT extends AbstractControllerIntegrationTest {
 
     private static final String SITE_ID_PROPERTY = "matomo.tracker.bitstream.site_id";
+    private static final String TOKEN_PROPERTY = "matomo.auth.token";
 
     @Autowired
     private MatomoSyncEventHandler matomoSyncEventHandler;
@@ -81,12 +82,14 @@ public class ClarinMatomoBitstreamDownloadIT extends AbstractControllerIntegrati
     public void restoreMatomoClient() {
         ReflectionTestUtils.setField(matomoSyncEventHandler, "matomoClient", originalMatomoClient);
         configurationService.setProperty(SITE_ID_PROPERTY, null);
+        configurationService.setProperty(TOKEN_PROPERTY, null);
         configurationService.setProperty("matomo.enabled", originalMatomoEnabled);
     }
 
     @Test
     public void contentDownloadSendsClarinHit() throws Exception {
         configurationService.setProperty(SITE_ID_PROPERTY, "4");
+        configurationService.setProperty(TOKEN_PROPERTY, "test-token");
 
         getClient().perform(get("/api/core/bitstreams/" + bitstream.getID() + "/content"))
                    .andExpect(status().isOk());

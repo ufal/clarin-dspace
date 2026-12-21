@@ -29,9 +29,7 @@
                 </bean>
 -->
                 <!-- These two enrichers requires a valid token set on the client -->
-                <bean id="ipEnricher" class="org.dspace.matomo.factory.MatomoRequestIpAddressEnricher"/>
-                <!-- CLARIN: keep the country off. It is a guess from the browser language and it replaces
-                     the country Matomo finds from the IP address. -->
+<!--                <bean id="ipEnricher" class="org.dspace.matomo.factory.MatomoRequestIpAddressEnricher"/>-->
 <!--                <bean id="requestCountryEnricher" class="org.dspace.matomo.factory.MatomoRequestCountryEnricher"/>-->
             </list>
         </constructor-arg>

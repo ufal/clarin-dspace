@@ -24,6 +24,7 @@ import org.dspace.content.Community;
 import org.dspace.content.Item;
 import org.dspace.content.service.BitstreamService;
 import org.dspace.core.Context;
+import org.dspace.service.ClientInfoService;
 import org.dspace.services.ConfigurationService;
 import org.dspace.usage.UsageEvent;
 import org.junit.Before;
@@ -45,6 +46,8 @@ public class ClarinMatomoBitstreamEnricherTest {
     private ConfigurationService configurationService;
     @Mock
     private BitstreamService bitstreamService;
+    @Mock
+    private ClientInfoService clientInfoService;
     @Mock
     private UsageEvent usageEvent;
     @Mock
@@ -90,6 +93,22 @@ public class ClarinMatomoBitstreamEnricherTest {
         assertEquals("https://example.org/?a=1&b=2", decode(parameters.get("urlref")));
         assertEquals(HANDLE, decode(parameters.get("dimension3")));
         assertEquals("1", parameters.get("bots"));
+    }
+
+    @Test
+    public void addressOfTheVisitorIsSentWithToken() throws Exception {
+        mockFileOfItem("a.txt", "/server/api/core/bitstreams/uuid/content");
+        when(configurationService.getProperty("matomo.async-client.token")).thenReturn("test-token");
+        when(clientInfoService.getClientIp(request)).thenReturn("192.0.2.10");
+
+        assertEquals("192.0.2.10", enricher.enrich(usageEvent, details).parameters.get("cip"));
+    }
+
+    @Test
+    public void addressOfTheVisitorIsNotSentWithoutToken() throws Exception {
+        mockFileOfItem("a.txt", "/server/api/core/bitstreams/uuid/content");
+
+        assertEquals("", enricher.enrich(usageEvent, details).parameters.get("cip"));
     }
 
     @Test
