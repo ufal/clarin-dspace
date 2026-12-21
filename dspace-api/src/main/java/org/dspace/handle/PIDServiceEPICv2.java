@@ -67,6 +67,7 @@ public class PIDServiceEPICv2 extends AbstractPIDService {
 
         URL url = new URL(PIDServiceURL + PID);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setConnectTimeout(10_000);
         conn.setDoOutput(true);
         conn.setRequestMethod(method.toString());
         conn.setRequestProperty("Content-Type", "application/json");

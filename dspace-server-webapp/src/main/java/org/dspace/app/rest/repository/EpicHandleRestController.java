@@ -19,9 +19,13 @@ import java.util.concurrent.ExecutionException;
 import java.util.stream.Collectors;
 
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.ws.rs.ProcessingException;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.dspace.app.rest.converter.ConverterService;
 import org.dspace.app.rest.exception.DSpaceBadRequestException;
 import org.dspace.app.rest.exception.RepositoryMethodNotImplementedException;
@@ -41,6 +45,7 @@ import org.springframework.data.rest.webmvc.ResourceNotFoundException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Component;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
@@ -55,6 +60,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping({EpicHandleRest.URI_PREFIX, EpicHandleRest.URI_PREFIX_PLURAL})
 @Component(EpicHandleRest.CATEGORY + "." + EpicHandleRest.PLURAL_NAME)
 public class EpicHandleRestController extends DSpaceRestRepository<EpicHandleRest, String> {
+    private static final Logger log = LogManager.getLogger();
     private static final int DEFAULT_PAGE_SIZE = 10;
 
     @Autowired
@@ -191,7 +197,7 @@ public class EpicHandleRestController extends DSpaceRestRepository<EpicHandleRes
                         return new ValueStorage<>(epicHandleService.countHandles(prefix, urlQuery));
                     } catch (IOException ex) {
                         return new ValueStorage<>(ex);
-                    } catch (WebApplicationException ex) {
+                    } catch (WebApplicationException | ProcessingException ex) {
                         return new ValueStorage<>(ex);
                     }
                 });
@@ -200,7 +206,7 @@ public class EpicHandleRestController extends DSpaceRestRepository<EpicHandleRes
                         return new ValueStorage<>(epicHandleService.searchHandles(prefix, urlQuery, page + 1, size));
                     } catch (IOException ex) {
                         return new ValueStorage<>(ex);
-                    } catch (WebApplicationException ex) {
+                    } catch (WebApplicationException | ProcessingException ex) {
                         return new ValueStorage<>(ex);
                     }
                 });
@@ -236,6 +242,28 @@ public class EpicHandleRestController extends DSpaceRestRepository<EpicHandleRes
         } catch (WebApplicationException ex) {
             throw toDSpaceException(ex);
         }
+    }
+
+    /**
+     * The admin page shows the message, so it has to say what is wrong with the ePIC service.
+     */
+    @ExceptionHandler({WebApplicationException.class, ProcessingException.class})
+    protected void handlePidServiceException(HttpServletRequest request, HttpServletResponse response,
+                                             RuntimeException ex) throws IOException {
+        String message;
+        if (ex instanceof ProcessingException) {
+            message = "The ePIC PID service does not answer. Check lr.pid.service.url.";
+            if (RequestMethod.POST.name().equals(request.getMethod())) {
+                message += " Look for the handle in the list before you create it again.";
+            }
+        } else if (((WebApplicationException) ex).getResponse().getStatus()
+                == Response.Status.UNAUTHORIZED.getStatusCode()) {
+            message = "The ePIC PID service refused the login. Check lr.pid.service.user and lr.pid.service.pass.";
+        } else {
+            message = "The ePIC PID service answered with an error: " + ex.getMessage();
+        }
+        log.error(message, ex);
+        response.sendError(HttpServletResponse.SC_BAD_GATEWAY, message);
     }
 
     /**
@@ -303,14 +331,14 @@ public class EpicHandleRestController extends DSpaceRestRepository<EpicHandleRes
      */
     private static class ValueStorage<T> {
         T value;
-        WebApplicationException ex;
+        RuntimeException ex;
         IOException ie;
 
         ValueStorage(T value) {
             this.value = value;
         }
 
-        ValueStorage(WebApplicationException ex) {
+        ValueStorage(RuntimeException ex) {
             this.ex = ex;
         }
 
@@ -318,7 +346,7 @@ public class EpicHandleRestController extends DSpaceRestRepository<EpicHandleRes
             this.ie = ie;
         }
 
-        T getValue() throws WebApplicationException, IOException {
+        T getValue() throws IOException {
             if (ex != null) {
                 throw ex;
             }

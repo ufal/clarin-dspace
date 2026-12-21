@@ -10,6 +10,7 @@ package org.dspace.handle;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.util.concurrent.TimeUnit;
 
 import jakarta.ws.rs.client.Client;
 import jakarta.ws.rs.client.ClientBuilder;
@@ -26,7 +27,10 @@ import jakarta.ws.rs.core.Response;
  */
 public class EpicHandleRestHelper {
 
-    private static final Client client = ClientBuilder.newClient();
+    private static final Client client = ClientBuilder.newBuilder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .build();
 
     private EpicHandleRestHelper() {
     }
