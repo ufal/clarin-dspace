@@ -75,6 +75,11 @@ import org.springframework.web.bind.annotation.RestController;
         + "/" + BundleRest.PLURAL_NAME)
 public class ItemAddBundleController {
 
+    /**
+     * The licenseID which detaches the current license without attaching a new one
+     */
+    private static final int DETACH_LICENSE_ID = -1;
+
     @Autowired
     ConverterService converter;
 
@@ -139,8 +144,8 @@ public class ItemAddBundleController {
     /**
      * Method to update the license for all bitstreams in the bundle of an item with the given UUID in the URL.
      * This will remove the old license and attach the new license to all bitstreams in the bundle.
-     * The license is identified by the licenseID parameter in the request. If the licenseID is not found (-1), the old
-     * license will be detached, but the new license will not be attached.
+     * The license is identified by the licenseID parameter in the request. If the licenseID is -1, the old license is
+     * only detached. If there is no license with the licenseID, the item is not changed and 422 is returned.
      * @param uuid
      * @param licenseId
      * @param request
@@ -167,9 +172,8 @@ public class ItemAddBundleController {
         }
 
         ClarinLicense clarinLicense = clarinLicenseService.find(context, licenseId);
-        if (Objects.isNull(clarinLicense)) {
-            log.warn("Cannot find clarin license with id: " + licenseId + ". The old license will be detached, " +
-                    "but the new one will not be attached.");
+        if (Objects.isNull(clarinLicense) && licenseId != DETACH_LICENSE_ID) {
+            throw new UnprocessableEntityException("Could not find clarin license with id " + licenseId);
         }
         List<Bundle> bundles = item.getBundles(Constants.CONTENT_BUNDLE_NAME);
         for (Bundle clarinBundle : bundles) {
