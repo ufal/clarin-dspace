@@ -675,6 +675,6 @@ if ($http_accept = "application/x-cmdi+xml") {
 - Data lives in the volumes `dspace-5_pgdata`, `dspace-5_assetstore` and `dspace-5_solr_data`. Back
   them up, and never `down -v`. On large instances put the assetstore on its own disk.
 - To change UI config, mount your file at `/app/config/config.prod.yml`.
-- Without Docker: Java 17, Node 20 to 24 with npm instead of yarn, Solr 9 (the image uses 9.8),
-  PostgreSQL 15. Otherwise follow the
+- Without Docker: Java 17, Node 20.19, 22.12 or 24 (or a newer minor version) with npm instead of
+  yarn, Solr 9 (the image uses 9.8), PostgreSQL 15. Otherwise follow the
   [DSpace 9 installation docs](https://wiki.lyrasis.org/display/DSDOC9x/Installing+DSpace).
