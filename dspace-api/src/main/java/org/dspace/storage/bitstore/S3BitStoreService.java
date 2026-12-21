@@ -14,7 +14,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
-import java.nio.file.Files;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -724,7 +723,9 @@ public class S3BitStoreService extends BaseBitStoreService {
     }
 
     @Override
-    public void releaseFile(File file) throws IOException {
-        Files.deleteIfExists(file.toPath());
+    public void releaseFile(File file) {
+        if (!file.delete()) {
+            log.warn("Cannot delete the temporary copy {} of an S3 file", file);
+        }
     }
 }

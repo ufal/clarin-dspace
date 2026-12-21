@@ -21,6 +21,9 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.spy;
 
 import java.io.File;
 import java.io.IOException;
@@ -33,7 +36,6 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 import com.adobe.testing.s3mock.testcontainers.S3MockContainer;
 import org.apache.commons.io.IOUtils;
@@ -417,17 +419,24 @@ public class S3BitStoreServiceIT extends AbstractIntegrationTestWithDatabase {
         s3BitStoreService.init();
         BitstreamStorageServiceImpl storageService =
             (BitstreamStorageServiceImpl) StorageServiceFactory.getInstance().getBitstreamStorageService();
-        storageService.getStores().put(TEST_STORE_NUMBER, s3BitStoreService);
+        List<File> copies = new ArrayList<>();
+        S3BitStoreService store = spy(s3BitStoreService);
+        doAnswer(call -> {
+            File copy = (File) call.callRealMethod();
+            copies.add(copy);
+            return copy;
+        }).when(store).getFile(any());
+        storageService.getStores().put(TEST_STORE_NUMBER, store);
         try {
             context.turnOffAuthorisationSystem();
             Bitstream bitstream = createTextBitstream("Test bitstream content");
             s3BitStoreService.put(bitstream, toInputStream("Test bitstream content"));
             bitstream.setStoreNumber(TEST_STORE_NUMBER);
-            Set<String> copiesBefore = temporaryCopies();
 
             assertThat(previewText(bitstream), startsWith("Test bitstream content"));
 
-            assertEquals(copiesBefore, temporaryCopies());
+            assertEquals(1, copies.size());
+            assertFalse(copies.get(0).exists());
         } finally {
             context.restoreAuthSystemState();
             storageService.getStores().remove(TEST_STORE_NUMBER);
@@ -448,11 +457,6 @@ public class S3BitStoreServiceIT extends AbstractIntegrationTestWithDatabase {
     private String previewText(Bitstream bitstream) throws Exception {
         return ContentServiceFactory.getInstance().getPreviewContentService()
             .getFilePreviewContent(context, bitstream).get(0).content;
-    }
-
-    private Set<String> temporaryCopies() {
-        return Set.of(new File(System.getProperty("java.io.tmpdir"))
-            .list((dir, name) -> name.startsWith("s3-disk-copy-")));
     }
 
     private Bitstream createTextBitstream(String content) throws Exception {
