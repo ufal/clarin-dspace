@@ -136,7 +136,8 @@ public abstract class MatomoAbstractClient<C, T, U> implements MatomoClient {
         }
     }
 
-    protected void logError(U response, String requestBody) {
+    protected void logError(U response, String body) {
+        String requestBody = StringUtils.replace(body, token, "***");
         if (isNotSuccessful(response)) {
             String responseMessage = formatErrorMessage(response);
             log.error(

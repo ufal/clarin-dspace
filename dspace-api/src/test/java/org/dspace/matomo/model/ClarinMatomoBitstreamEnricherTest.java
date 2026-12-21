@@ -90,7 +90,8 @@ public class ClarinMatomoBitstreamEnricherTest {
         assertEquals("Bitstream Download / Single File", decode(parameters.get("action_name")));
         assertEquals("Mozilla/5.0 (X11) #x & co", decode(parameters.get("ua")));
         assertEquals("cs,en;q=0.5", decode(parameters.get("lang")));
-        assertEquals("https://example.org/?a=1&b=2", decode(parameters.get("urlref")));
+        // the query can have the access token of a requested copy
+        assertEquals("https://example.org/", decode(parameters.get("urlref")));
         assertEquals(HANDLE, decode(parameters.get("dimension3")));
         assertEquals("1", parameters.get("bots"));
     }
@@ -102,6 +103,15 @@ public class ClarinMatomoBitstreamEnricherTest {
         when(clientInfoService.getClientIp(request)).thenReturn("192.0.2.10");
 
         assertEquals("192.0.2.10", enricher.enrich(usageEvent, details).parameters.get("cip"));
+    }
+
+    @Test
+    public void onlyValidAddressOfTheVisitorIsSent() throws Exception {
+        mockFileOfItem("a.txt", "/server/api/core/bitstreams/uuid/content");
+        when(configurationService.getProperty("matomo.async-client.token")).thenReturn("test-token");
+        when(clientInfoService.getClientIp(request)).thenReturn("unknown&idsite=2");
+
+        assertEquals("", enricher.enrich(usageEvent, details).parameters.get("cip"));
     }
 
     @Test

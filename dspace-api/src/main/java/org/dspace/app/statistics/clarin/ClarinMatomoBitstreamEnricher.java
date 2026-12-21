@@ -13,6 +13,7 @@ import java.sql.SQLException;
 
 import jakarta.servlet.http.HttpServletRequest;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.validator.routines.InetAddressValidator;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.dspace.content.Bitstream;
@@ -75,7 +76,7 @@ public class ClarinMatomoBitstreamEnricher implements MatomoRequestDetailsEnrich
                       .addParameter("cip", clientIp(request))
                       .addParameter("ua", encodeHeader(request, "User-Agent"))
                       .addParameter("lang", encodeHeader(request, "Accept-Language"))
-                      .addParameter("urlref", encodeHeader(request, "Referer"))
+                      .addParameter("urlref", StringUtils.substringBefore(encodeHeader(request, "Referer"), "%3F"))
                       .addParameter("download", "")
                       .addParameter("dimension" + dimensionId, encode(handle))
                       .addParameter("bots", "1");
@@ -92,11 +93,14 @@ public class ClarinMatomoBitstreamEnricher implements MatomoRequestDetailsEnrich
     }
 
     /**
-     * Matomo refuses the whole hit when the address of the visitor comes without a token.
+     * Matomo refuses the whole hit when the address of the visitor is not valid or comes without a token.
      */
     private String clientIp(HttpServletRequest request) {
-        return StringUtils.isBlank(configurationService.getProperty("matomo.async-client.token"))
-            ? "" : clientInfoService.getClientIp(request);
+        if (StringUtils.isBlank(configurationService.getProperty("matomo.async-client.token"))) {
+            return "";
+        }
+        String ip = clientInfoService.getClientIp(request);
+        return InetAddressValidator.getInstance().isValid(ip) ? ip : "";
     }
 
     private static String encodeHeader(HttpServletRequest request, String name) {
