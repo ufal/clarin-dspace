@@ -47,6 +47,7 @@ public abstract class AbstractXSLTest {
         // the DSpace configuration, which a unit test does not start, so it is replaced by a stub.
         Processor processor = ((SaxonTransformerFactory) factory).getProcessor();
         processor.registerExtensionFunction(new StubGetPropertyFn());
+        processor.registerExtensionFunction(new StubGetAvailableFn());
         // Real functions that need no DSpace services (used by elg.xsl).
         processor.registerExtensionFunction(new LogMissingFn());
         processor.registerExtensionFunction(new ShortestIdFn());
@@ -114,6 +115,21 @@ public abstract class AbstractXSLTest {
         @Override
         protected String getStringResult(String param) {
             return properties.get(param);
+        }
+    }
+
+    /**
+     * fn:getAvailable for the tests: GetAvailableFn looks the item up in the database.
+     */
+    private static class StubGetAvailableFn extends StringXSLFunction {
+        @Override
+        protected String getFnName() {
+            return "getAvailable";
+        }
+
+        @Override
+        protected String getStringResult(String param) {
+            return "2026-01-01";
         }
     }
 }
