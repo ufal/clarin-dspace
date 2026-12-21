@@ -231,6 +231,16 @@ Create the first administrator. It asks for the password:
 docker exec -it dspace5 /dspace/bin/dspace create-administrator -e admin@example.org -f Admin -l User -c en
 ```
 
+To update a v9 instance to newer images, migrate the database first. The compose files run plain `database migrate`,
+which skips a new migration when its version is lower than the last one in the database:
+
+```sh
+$DC pull
+$DC stop dspace
+$DC run --rm --no-deps --entrypoint /bin/bash dspace -c "/dspace/bin/dspace database migrate ignored"
+$DC up -d --no-build
+```
+
 ## 3. Nginx
 
 The v7 wiki block does not work here. It uses `listen 80`, sets no `Host` header (which turns off
@@ -381,7 +391,7 @@ $DC run --rm --no-deps --entrypoint /bin/bash dspace -c "/dspace/bin/dspace data
 The server runs as user `dspace` with uid 1100 and Solr with uid 8983, so the copies must belong to them. If v7 keeps
 the assetstore in a folder of the host, use the full path of that folder instead of the volume name.
 
-`migrate ignored` is needed only here. Do not run `database repair`: the dump lists some migrations under the versions
+Do not run `database repair`: the dump lists some migrations under the versions
 of CLARIN-DSpace 7.6 and DSpace renames them when the migration starts.
 
 ### Start v9
@@ -517,6 +527,14 @@ rest.cors.allowed-origins = https://repo.example.org
 
 Nginx then proxies `/repository/` and `/repository/server/`, and the health-check URL becomes
 `http://127.0.0.1:8085/repository/server/api`.
+
+Crawlers read `robots.txt` only in the root of the domain, and the UI serves it there too:
+
+```nginx
+location = /robots.txt {
+    proxy_pass http://127.0.0.1:4005;
+}
+```
 
 The two CMDI rewrites from step 3 become:
 
