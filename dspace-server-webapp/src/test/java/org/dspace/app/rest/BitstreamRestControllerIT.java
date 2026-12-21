@@ -383,6 +383,12 @@ public class BitstreamRestControllerIT extends AbstractControllerIntegrationTest
                    .andExpect(header().string("Content-Range", "bytes 1-3/10"))
                    .andExpect(content().bytes("123".getBytes()));
 
+        //A matching ETag makes the date irrelevant, even one from before the file changed (RFC 9110 13.1.4)
+        getClient().perform(get(url).header("If-Match", etag)
+                                    .header("If-Unmodified-Since", "Tue, 15 Nov 1994 12:45:26 GMT"))
+                   .andExpect(status().isOk())
+                   .andExpect(content().bytes(bitstreamContent.getBytes()));
+
         //Another ETag means the file is not the one the client wanted, which is 412 and not 416
         getClient().perform(get(url).header("If-Match", "\"" + UNKNOWN_CHECKSUM + "\""))
                    .andExpect(status().isPreconditionFailed());

@@ -162,7 +162,7 @@ public class WebApplication {
 
     /**
      * Register the IgnorableRangeRequestFilter, a Filter which lets a controller drop a Range
-     * header that no longer applies
+     * header that no longer applies, and hides If-Unmodified-Since next to an If-Match
      *
      * @return IgnorableRangeRequestFilter
      */
