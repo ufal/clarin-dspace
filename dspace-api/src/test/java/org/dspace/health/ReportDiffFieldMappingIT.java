@@ -85,9 +85,6 @@ public class ReportDiffFieldMappingIT extends AbstractIntegrationTestWithDatabas
         Collection collection = CollectionBuilder.createCollection(context, community)
                 .withName("Report diff mapping collection")
                 .build();
-        // Deliberately no bitstream: a full health report runs the Checksum check, which records a
-        // most_recent_checksum row for every bitstream it sees, and the foreign key from that row then
-        // blocks the builder teardown. Nothing this test asserts needs one.
         ItemBuilder.createItem(context, collection)
                 .withTitle("Report diff mapping item")
                 .withIssueDate("2026-09-10")
