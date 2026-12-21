@@ -235,24 +235,6 @@
             -->
             <xsl:apply-templates select="(//dspace:field[@mdschema='dc' and @element='language' and (@qualifier='iso' or @qualifier='rfc3066')])[1]" />
 
-            <!--
-                DataCite (10)
-                Template call for ResourceType
-                DataCite allows the ResourceType to ouccre not more than once.
-            -->
-            <!--<xsl:apply-templates select="(//dspace:field[@mdschema='dc' and @element='type'])[1]" />-->
-            <xsl:choose>
-                <xsl:when test="(//dspace:field[@mdschema='dc' and @element='type'])[1]">
-                    <xsl:apply-templates select="(//dspace:field[@mdschema='dc' and @element='type'])[1]" />
-                </xsl:when>
-                <xsl:otherwise>
-                    <xsl:element name="resourceType">
-                        <xsl:attribute name="resourceTypeGeneral">Other</xsl:attribute>
-                        <xsl:value-of>Other</xsl:value-of>
-                    </xsl:element>
-                </xsl:otherwise>
-            </xsl:choose>
-
             <!-- 
                 DataCite (11)
                 Add alternativeIdentifiers.
@@ -385,6 +367,12 @@
             <creatorName>
                 <xsl:value-of select="." />
             </creatorName>
+            <!-- CLARIN: the authority of an author picked from ORCID is the ORCID iD -->
+            <xsl:if test="@confidence='ACCEPTED' and matches($authority, '^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$')">
+                <nameIdentifier nameIdentifierScheme="ORCID" schemeURI="https://orcid.org">
+                    <xsl:value-of select="concat('https://orcid.org/', $authority)" />
+                </nameIdentifier>
+            </xsl:if>
             <xsl:call-template name="personOrcid">
                 <xsl:with-param name="authority_value" select="$authority"/>
             </xsl:call-template>
@@ -567,51 +555,25 @@
         Adds resourceType and resourceTypeGeneral information
     -->
     <xsl:template name="resourceType">
+        <xsl:variable name="types" select="tokenize((//dspace:field[@mdschema='dc' and @element='type'])[1]/text(), ';')"/>
+        <xsl:variable name="generalTypes" select="tokenize('Audiovisual Book BookChapter Collection
+            ComputationalNotebook ConferencePaper ConferenceProceeding DataPaper Dataset Dissertation Event Image
+            Instrument InteractiveResource Journal JournalArticle Model OutputManagementPlan PeerReview PhysicalObject
+            Preprint Report Service Software Sound Standard StudyRegistration Text Workflow Other', '\s+')"/>
         <xsl:choose>
-            <xsl:when test="//dspace:field[@mdschema='dc' and @element='type'][1]">
-                <xsl:variable name="types" select="tokenize(//dspace:field[@mdschema='dc' and @element='type'][1]/text(),';')"/>
-                <xsl:variable name="typeValue" select="$types[1]" />
-                <xsl:choose>
-                    <xsl:when test="$typeValue = 'corpus'">
-                        <xsl:element name="resourceType">
-                            <xsl:attribute name="resourceTypeGeneral">Other</xsl:attribute>
-                            <xsl:value-of select="'corpus'"/>
-                        </xsl:element>
-                    </xsl:when>
-                    <xsl:when test="$typeValue = 'lexicalConceptualResource'">
-                        <xsl:element name="resourceType">
-                            <xsl:attribute name="resourceTypeGeneral">Other</xsl:attribute>
-                            <xsl:value-of select="'lexicalConceptualResource'"/>
-                        </xsl:element>
-                    </xsl:when>
-                    <xsl:when test="$typeValue = 'languageDescription'">
-                        <xsl:element name="resourceType">
-                            <xsl:attribute name="resourceTypeGeneral">Other</xsl:attribute>
-                            <xsl:value-of select="'languageDescription'"/>
-                        </xsl:element>
-                    </xsl:when>
-                    <xsl:when test="$typeValue = 'toolService'">
-                        <xsl:element name="resourceType">
-                            <xsl:attribute name="resourceTypeGeneral">Other</xsl:attribute>
-                            <xsl:value-of select="'toolService'"/>
-                        </xsl:element>
-                    </xsl:when>
-                    <!-- If the type is not one of the new ones, proceed with other predefined types -->
-                    <xsl:otherwise>
-                        <xsl:element name="resourceType">
-                            <xsl:attribute name="resourceTypeGeneral">
-                                <xsl:value-of select="$types[1]"/>
-                            </xsl:attribute>
-                            <xsl:value-of select="$types[2]" />
-                        </xsl:element>
-                    </xsl:otherwise>
-                </xsl:choose>
+            <xsl:when test="$types[1] = $generalTypes">
+                <resourceType resourceTypeGeneral="{$types[1]}">
+                    <xsl:value-of select="$types[2]" />
+                </resourceType>
+            </xsl:when>
+            <!-- CLARIN types, such as corpus or toolService, and all others -->
+            <xsl:when test="$types[1]">
+                <resourceType resourceTypeGeneral="Other">
+                    <xsl:value-of select="$types[1]" />
+                </resourceType>
             </xsl:when>
             <xsl:otherwise>
-                <xsl:element name="resourceType">
-                    <xsl:attribute name="resourceTypeGeneral">Other</xsl:attribute>
-                    <xsl:text>(:unav) unknown</xsl:text>
-                </xsl:element>
+                <resourceType resourceTypeGeneral="Other">(:unav) unknown</resourceType>
             </xsl:otherwise>
         </xsl:choose>
     </xsl:template>
