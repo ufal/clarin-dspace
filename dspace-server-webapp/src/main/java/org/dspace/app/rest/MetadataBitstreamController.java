@@ -33,6 +33,7 @@ import org.dspace.app.rest.exception.DSpaceBadRequestException;
 import org.dspace.app.rest.exception.UnprocessableEntityException;
 import org.dspace.app.rest.model.ItemRest;
 import org.dspace.app.rest.utils.ContextUtil;
+import org.dspace.app.statistics.clarin.ClarinFileDownloadLogger;
 import org.dspace.authorize.AuthorizationBitstreamUtils;
 import org.dspace.authorize.AuthorizeException;
 import org.dspace.authorize.service.AuthorizeService;
@@ -163,6 +164,10 @@ public class MetadataBitstreamController {
             }
         }
         zip.close();
+        // A resumed download has a Range header and is not logged again
+        if (StringUtils.isBlank(request.getHeader(HttpHeaders.RANGE))) {
+            ClarinFileDownloadLogger.logZip(context, item);
+        }
         response.getOutputStream().flush();
     }
 

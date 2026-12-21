@@ -25,6 +25,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
 import org.dspace.app.rest.model.BitstreamRest;
 import org.dspace.app.rest.utils.ContextUtil;
+import org.dspace.app.statistics.clarin.ClarinFileDownloadLogger;
 import org.dspace.authorize.AuthorizeException;
 import org.dspace.authorize.service.AuthorizeService;
 import org.dspace.content.Bitstream;
@@ -194,6 +195,7 @@ public class BitstreamByHandleRestController {
                         request,
                         context,
                         bitstream));
+                ClarinFileDownloadLogger.logFile(context, bitstream);
             }
 
             // Retrieve content metadata

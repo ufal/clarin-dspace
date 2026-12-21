@@ -32,6 +32,7 @@ import org.dspace.app.rest.security.ClarinBitstreamAccessTokenSecurityBean;
 import org.dspace.app.rest.utils.ContextUtil;
 import org.dspace.app.rest.utils.HttpHeadersInitializer;
 import org.dspace.app.rest.utils.Utils;
+import org.dspace.app.statistics.clarin.ClarinFileDownloadLogger;
 import org.dspace.authorize.AuthorizeException;
 import org.dspace.content.Bitstream;
 import org.dspace.content.BitstreamFormat;
@@ -182,6 +183,7 @@ public class BitstreamRestController {
                     request,
                     context,
                     bit));
+            ClarinFileDownloadLogger.logFile(context, bit);
         }
 
         // Begin actual bitstream delivery
