@@ -451,7 +451,7 @@ copy_volume ${OLD_PROJECT}_solr_data ${NEW}_solr_data 8983 statistics
 
 $DC start dspacedb
 until docker exec dspacedb$N pg_isready -q -h 127.0.0.1 -U dspace; do sleep 2; done
-docker exec -i dspacedb$N psql -q -v ON_ERROR_STOP=1 -U dspace dspace < dump.sql
+docker exec -i dspacedb$N psql -q -v ON_ERROR_STOP=1 -U dspace dspace < dump.sql > /dev/null
 $DC run --rm --no-deps --entrypoint /bin/bash dspace -c "/dspace/bin/dspace database migrate ignored"
 echo "Data copied"
 )
