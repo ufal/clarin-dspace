@@ -8,17 +8,16 @@
 package org.dspace.app.statistics.clarin;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertTrue;
 
 import java.io.File;
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.xpath.XPath;
+import javax.xml.xpath.XPathFactory;
 
-import org.apache.logging.log4j.core.LoggerContext;
-import org.apache.logging.log4j.core.appender.RollingFileAppender;
-import org.apache.logging.log4j.core.config.Configuration;
-import org.apache.logging.log4j.core.config.ConfigurationFactory;
 import org.dspace.AbstractDSpaceTest;
 import org.dspace.services.factory.DSpaceServicesFactory;
 import org.junit.Test;
+import org.w3c.dom.Document;
 
 /**
  * Checks the log files both logging configurations write: old files are compressed and the file downloads
@@ -28,32 +27,32 @@ public class ClarinLogFilesTest extends AbstractDSpaceTest {
 
     private static final String DOWNLOAD_LOGGER = "org.dspace.app.statistics.clarin.ClarinFileDownloadLogger";
 
+    private final XPath xPath = XPathFactory.newDefaultInstance().newXPath();
+
     @Test
-    public void serverLogFiles() {
+    public void serverLogFiles() throws Exception {
         assertLogFiles("log4j2.xml");
     }
 
     @Test
-    public void containerLogFiles() {
+    public void containerLogFiles() throws Exception {
         assertLogFiles("log4j2-container.xml");
     }
 
-    private void assertLogFiles(String configFile) {
+    private void assertLogFiles(String configFile) throws Exception {
         File file = new File(DSpaceServicesFactory.getInstance().getConfigurationService().getProperty("dspace.dir"),
                              "config/" + configFile);
-        Configuration configuration = ConfigurationFactory.getInstance()
-            .getConfiguration(new LoggerContext(configFile), configFile, file.toURI());
-        configuration.initialize();
+        Document config = DocumentBuilderFactory.newDefaultInstance().newDocumentBuilder().parse(file);
 
-        assertRollsTo(configuration, "org.dspace.content.ItemServiceImpl", "A1", "dspace.log");
-        assertRollsTo(configuration, DOWNLOAD_LOGGER, "A3", "file_downloads.log");
+        assertRollsTo(config, "org.dspace", "${log.dir}/dspace.log");
+        assertRollsTo(config, DOWNLOAD_LOGGER, "${log.dir}/file_downloads.log");
     }
 
-    private void assertRollsTo(Configuration configuration, String logger, String appender, String fileName) {
-        RollingFileAppender rollingFile =
-            (RollingFileAppender) configuration.getLoggerConfig(logger).getAppenders().get(appender);
+    private void assertRollsTo(Document config, String logger, String fileName) throws Exception {
+        String appender = xPath.evaluate("//Logger[@name='" + logger + "']/AppenderRef[1]/@ref", config);
 
-        assertEquals(fileName, new File(rollingFile.getFileName()).getName());
-        assertTrue(rollingFile.getFilePattern(), rollingFile.getFilePattern().endsWith(fileName + "-%d{yyyy-MM-dd}.gz"));
+        assertEquals(fileName, xPath.evaluate("//Appender[@name='" + appender + "']/@fileName", config));
+        assertEquals(fileName + "-%d{yyyy-MM-dd}.gz",
+                     xPath.evaluate("//Appender[@name='" + appender + "']/@filePattern", config));
     }
 }
