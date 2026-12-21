@@ -195,6 +195,13 @@ public class PreviewContentServiceImpl implements PreviewContentService {
         File file = null;
 
         try {
+            if (StringUtils.equals(bitstream.getFormat(context).getMIMEType(), "text/html")) {
+                // HTML is not stored, so it is read on every request. `retrieveFile` would leave a temporary copy
+                // of the whole file each time when the file is in S3.
+                fileInfos.add(new FileInfo(getFileContent(bitstreamService.retrieve(context, bitstream), false),
+                        false));
+                return fileInfos;
+            }
             file = bitstreamService.retrieveFile(context, bitstream, true); // Retrieve the file
 
             if (Objects.nonNull(file)) {
@@ -248,10 +255,7 @@ public class PreviewContentServiceImpl implements PreviewContentService {
                         "database. This could cause the ZIP file to be previewed as a text file, potentially leading" +
                         " to a database error.");
             }
-            String data = getFileContent(file, true);
-            fileInfos.add(new FileInfo(data, false));
-        } else if (bitstreamMimeType.equals("text/html")) {
-            String data = getFileContent(file, false);
+            String data = getFileContent(new FileInputStream(file), true);
             fileInfos.add(new FileInfo(data, false));
         } else {
             String data = "";
@@ -567,18 +571,18 @@ public class PreviewContentServiceImpl implements PreviewContentService {
 
     /**
      * Read the beginning of the file and return it as String
-     * @param file the file to read
+     * @param input the content of the file, it is closed here
      * @param cutResult whether to limit the content length to the length of the database column
      * @return content of the file as a String
      * @throws IOException if an error occurs reading the file
      */
-    private String getFileContent(File file, boolean cutResult) throws IOException {
+    private String getFileContent(InputStream input, boolean cutResult) throws IOException {
         StringBuilder content = new StringBuilder();
         // A line break can take two characters in the file and it takes one in the content
         int maxCharsToRead = cutResult ? 2 * (MAX_PREVIEW_COUNT_LENGTH + 1) : MAX_HTML_PREVIEW_LENGTH;
 
         try (BufferedReader reader = new BufferedReader(new BoundedReader(
-                new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8), maxCharsToRead))) {
+                new InputStreamReader(input, StandardCharsets.UTF_8), maxCharsToRead))) {
 
             String line;
             while ((line = reader.readLine()) != null) {
