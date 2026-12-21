@@ -303,7 +303,7 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
     }
 
     @Test
-    public void test_discoveryXml_default_expectLatestVersionsOnly() throws Exception {
+    public void test_discoveryXml_default_allVersions() throws Exception {
         final String configuration = null;
 
         Collection collection = createCollection();
@@ -332,16 +332,51 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
         verifyIndexed(i1_1);
         verifyIndexed(i1_2);
 
-        // verify only item 1.2 appears in /api/discover/search/objects
+        // verify both items appear in /api/discover/search/objects
         verifyRestSearchObjects(configuration, List.of(
             matchSearchResult(community),
             matchSearchResult(collection),
+            matchSearchResult(i1_1, "item 1.1"),
             matchSearchResult(i1_2, "item 1.2")
         ));
     }
 
     @Test
-    public void test_deleteLatestVersion_archivedPreviousVersionIsFoundAgain() throws Exception {
+    public void test_archivedPreviousVersion_isInSearchAndBrowse() throws Exception {
+        // the CLARIN value from clarin-dspace.cfg; the test local.cfg sets it to true
+        configurationService.setProperty("versioning.unarchive.previous.version", false);
+
+        Collection collection = createCollection();
+
+        context.turnOffAuthorisationSystem();
+        Item i1_1 = ItemBuilder.createItem(context, collection)
+            .withTitle("item 1.1")
+            .build();
+        context.restoreAuthSystemState();
+        Item i1_2 = createNewVersion(i1_1, "item 1.2");
+
+        List<Matcher<? super Object>> bothVersions = List.of(
+            matchSearchResult(i1_1, "item 1.1"),
+            matchSearchResult(i1_2, "item 1.2")
+        );
+
+        // the search page
+        verifyRestSearchObjects("items", bothVersions);
+        // the community and collection pages
+        verifyRestSearchObjects(null, "community",
+            (r) -> r.param("scope", community.getID().toString()), bothVersions);
+        verifyRestSearchObjects(null, "collection",
+            (r) -> r.param("scope", collection.getID().toString()), bothVersions);
+
+        getClient().perform(get("/api/discover/browses/title/items"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$._embedded.items[*].uuid", Matchers.containsInAnyOrder(
+                i1_1.getID().toString(), i1_2.getID().toString()
+            )));
+    }
+
+    @Test
+    public void test_deleteLatestVersion_archivedPreviousVersionIsLatestAgain() throws Exception {
         // the CLARIN value from clarin-dspace.cfg; the test local.cfg sets it to true
         configurationService.setProperty("versioning.unarchive.previous.version", false);
         final String configuration = null;
@@ -358,12 +393,13 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
         // create and archive item 1.2 (second version of item 1)
         Item i1_2 = createNewVersion(i1_1, "item 1.2");
 
-        // item 1.1 stays archived, but only item 1.2 appears in /api/discover/search/objects
+        // item 1.1 stays archived, both versions appear in /api/discover/search/objects
         Assert.assertTrue(context.reloadEntity(i1_1).isArchived());
         verifySolrField(i1_1, "latestVersion", List.of(false));
         verifyRestSearchObjects(configuration, List.of(
             matchSearchResult(community),
             matchSearchResult(collection),
+            matchSearchResult(i1_1, "item 1.1"),
             matchSearchResult(i1_2, "item 1.2")
         ));
 
@@ -372,7 +408,7 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
         getClient(adminToken).perform(delete("/api/core/items/" + i1_2.getID()))
             .andExpect(status().isNoContent());
 
-        // item 1.1 is the latest version again and appears in /api/discover/search/objects right away
+        // item 1.1 is the latest version again, item 1.2 is gone
         verifySolrField(i1_1, "latestVersion", List.of(true));
         verifyRestSearchObjects(configuration, List.of(
             matchSearchResult(community),
@@ -421,7 +457,7 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
     }
 
     @Test
-    public void test_discoveryXml_site_expectLatestVersionsOnly() throws Exception {
+    public void test_discoveryXml_site_allVersions() throws Exception {
         final String configuration = "site";
 
         Collection collection = createCollection();
@@ -446,20 +482,21 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
         // create item 1.2 (second version of item 1)
         Item i1_2 = createNewVersion(i1_1, "item 1.2");
 
-        // verify only item 1.2 appears in the solr core
+        // verify both items appear in the solr core
         verifyIndexed(i1_1);
         verifyIndexed(i1_2);
 
-        // verify only item 1.2 appears in /api/discover/search/objects
+        // verify both items appear in /api/discover/search/objects
         verifyRestSearchObjects(configuration, List.of(
             matchSearchResult(community),
             matchSearchResult(collection),
+            matchSearchResult(i1_1, "item 1.1"),
             matchSearchResult(i1_2, "item 1.2")
         ));
     }
 
     @Test
-    public void test_discoveryXml_workspace_expectLatestVersionsOnly() throws Exception {
+    public void test_discoveryXml_workspace_allVersions() throws Exception {
         final String configuration = "workspace";
 
         Collection collection = createCollection();
@@ -486,12 +523,13 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
         // create item 1.2 (second version of item 1)
         Item i1_2 = createNewVersion(i1_1, "item 1.2");
 
-        // verify only item 1.2 appears in the solr core
+        // verify both items appear in the solr core
         verifyIndexed(i1_1);
         verifyIndexed(i1_2);
 
-        // verify only item 1.2 appears in /api/discover/search/objects
+        // verify both items appear in /api/discover/search/objects
         verifyRestSearchObjects(getAuthToken(admin.getEmail(), password), configuration, List.of(
+            matchSearchResult(i1_1, "item 1.1"),
             matchSearchResult(i1_2, "item 1.2")
         ));
     }
@@ -501,7 +539,7 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
     // NOTE: no test for discovery.xml configuration "workflowAdmin", because it by definition excludes items
 
     @Test
-    public void test_discoveryXml_undiscoverable_expectLatestVersionsOnly() throws Exception {
+    public void test_discoveryXml_undiscoverable_allVersions() throws Exception {
         final String configuration = "undiscoverable";
 
         Collection collection = createCollection();
@@ -531,18 +569,19 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
         // NOTE: necessary to force discoverable = false, to get past the default filter query
         Item i1_2 = createNewVersion(i1_1, "item 1.2", false);
 
-        // verify only item 1.2 appears in the solr core
+        // verify both items appear in the solr core
         verifyIndexed(i1_1);
         verifyIndexed(i1_2);
 
-        // verify only item 1.2 appears in /api/discover/search/objects
+        // verify both items appear in /api/discover/search/objects
         verifyRestSearchObjects(getAuthToken(admin.getEmail(), password), configuration, List.of(
+            matchSearchResult(i1_1, "item 1.1"),
             matchSearchResult(i1_2, "item 1.2")
         ));
     }
 
     @Test
-    public void test_discoveryXml_administrativeView_expectLatestVersionsOnly() throws Exception {
+    public void test_discoveryXml_administrativeView_allVersions() throws Exception {
         final String configuration = "administrativeView";
 
         Collection collection = createCollection();
@@ -565,12 +604,13 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
         // create item 1.2 (second version of item 1)
         Item i1_2 = createNewVersion(i1_1, "item 1.2");
 
-        // verify only item 1.2 appears in the solr core
+        // verify both items appear in the solr core
         verifyIndexed(i1_1);
         verifyIndexed(i1_2);
 
-        // verify only item 1.2 appears in /api/discover/search/objects
+        // verify both items appear in /api/discover/search/objects
         verifyRestSearchObjects(configuration, List.of(
+            matchSearchResult(i1_1, "item 1.1"),
             matchSearchResult(i1_2, "item 1.2")
         ));
     }
