@@ -68,7 +68,9 @@ public class ClarinMatomoBitstreamEnricher implements MatomoRequestDetailsEnrich
         return details.addParameter("idsite", siteId)
                       .addParameter("url", encode(url))
                       .addParameter("action_name", encode(actionName))
-                      .addParameter("ua", encode(StringUtils.defaultIfBlank(request.getHeader("User-Agent"), "")))
+                      .addParameter("ua", encodeHeader(request, "User-Agent"))
+                      .addParameter("lang", encodeHeader(request, "Accept-Language"))
+                      .addParameter("urlref", encodeHeader(request, "Referer"))
                       .addParameter("download", "")
                       .addParameter("dimension" + dimensionId, encode(handle))
                       .addParameter("bots", "1");
@@ -82,6 +84,10 @@ public class ClarinMatomoBitstreamEnricher implements MatomoRequestDetailsEnrich
             log.error("Cannot find the item of the bitstream {}", bitstream.getID(), e);
             return null;
         }
+    }
+
+    private static String encodeHeader(HttpServletRequest request, String name) {
+        return encode(StringUtils.defaultString(request.getHeader(name)));
     }
 
     private static String encode(String value) {

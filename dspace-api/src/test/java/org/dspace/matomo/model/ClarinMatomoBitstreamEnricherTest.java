@@ -75,6 +75,8 @@ public class ClarinMatomoBitstreamEnricherTest {
     public void downloadBecomesClarinPageView() throws Exception {
         mockFileOfItem("a b&c#d+e.txt", "/server/api/core/bitstreams/uuid/content");
         when(request.getHeader("User-Agent")).thenReturn("Mozilla/5.0 (X11) #x & co");
+        when(request.getHeader("Accept-Language")).thenReturn("cs,en;q=0.5");
+        when(request.getHeader("Referer")).thenReturn("https://example.org/?a=1&b=2");
 
         Map<String, String> parameters = enricher.enrich(usageEvent, details).parameters;
 
@@ -84,6 +86,8 @@ public class ClarinMatomoBitstreamEnricherTest {
         assertEquals("", parameters.get("download"));
         assertEquals("Bitstream Download / Single File", decode(parameters.get("action_name")));
         assertEquals("Mozilla/5.0 (X11) #x & co", decode(parameters.get("ua")));
+        assertEquals("cs,en;q=0.5", decode(parameters.get("lang")));
+        assertEquals("https://example.org/?a=1&b=2", decode(parameters.get("urlref")));
         assertEquals(HANDLE, decode(parameters.get("dimension3")));
         assertEquals("1", parameters.get("bots"));
     }

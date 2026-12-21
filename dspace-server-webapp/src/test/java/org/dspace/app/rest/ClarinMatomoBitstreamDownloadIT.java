@@ -94,6 +94,7 @@ public class ClarinMatomoBitstreamDownloadIT extends AbstractControllerIntegrati
         assertEquals(1, matomoClient.hits.size());
         Map<String, String> hit = matomoClient.hits.get(0);
         assertEquals("4", hit.get("idsite"));
+        assertEquals("127.0.0.1", hit.get("cip"));
         assertEquals(fileUrl("my+file.txt"), hit.get("url"));
         assertFalse(hit.containsKey("download"));
         assertEquals("Bitstream Download / Single File", hit.get("action_name"));
@@ -102,7 +103,19 @@ public class ClarinMatomoBitstreamDownloadIT extends AbstractControllerIntegrati
     }
 
     @Test
+    public void contentDownloadSendsClarinHitWithDefaultSettings() throws Exception {
+        getClient().perform(get("/api/core/bitstreams/" + bitstream.getID() + "/content"))
+                   .andExpect(status().isOk());
+
+        assertEquals(1, matomoClient.hits.size());
+        assertEquals(configurationService.getProperty("matomo.request.siteid"), matomoClient.hits.get(0).get("idsite"));
+        assertEquals(fileUrl("my+file.txt"), matomoClient.hits.get(0).get("url"));
+    }
+
+    @Test
     public void contentDownloadKeepsVanillaHitWithoutSiteId() throws Exception {
+        configurationService.setProperty(SITE_ID_PROPERTY, "");
+
         getClient().perform(get("/api/core/bitstreams/" + bitstream.getID() + "/content"))
                    .andExpect(status().isOk());
 
@@ -129,6 +142,15 @@ public class ClarinMatomoBitstreamDownloadIT extends AbstractControllerIntegrati
         assertEquals(fileUrl("my+file.txt"), matomoClient.hits.get(0).get("url"));
         assertEquals(fileUrl("second.txt"), matomoClient.hits.get(1).get("url"));
         assertEquals("Bitstream Download / Zip Archive", matomoClient.hits.get(0).get("action_name"));
+    }
+
+    @Test
+    public void resumedZipDownloadIsNotCountedAgain() throws Exception {
+        getClient().perform(get("/api/core/items/" + item.getID() + "/allzip").param("handleId", item.getHandle())
+                                .header("Range", "bytes=10-"))
+                   .andExpect(status().isOk());
+
+        assertEquals(0, matomoClient.hits.size());
     }
 
     private Bitstream createBitstream(String name) throws Exception {

@@ -158,8 +158,10 @@ public class MetadataBitstreamController {
                 is.close();
                 // Track each downloaded file through the standard DSpace usage-event pipeline
                 // (Solr statistics + the vanilla Matomo MatomoEventListener when matomo.enabled=true),
-                // instead of a CLARIN-specific tracker.
-                eventService.fireEvent(new UsageEvent(UsageEvent.Action.VIEW, request, context, bitstream));
+                // instead of a CLARIN-specific tracker. A resumed download has a Range header and is not counted again.
+                if (StringUtils.isBlank(request.getHeader(HttpHeaders.RANGE))) {
+                    eventService.fireEvent(new UsageEvent(UsageEvent.Action.VIEW, request, context, bitstream));
+                }
             }
         }
         zip.close();
