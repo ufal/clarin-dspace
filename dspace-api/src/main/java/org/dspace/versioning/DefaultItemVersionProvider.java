@@ -12,12 +12,14 @@ import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.stream.Collectors;
 
 import org.apache.logging.log4j.Logger;
 import org.dspace.authorize.AuthorizeException;
 import org.dspace.authorize.ResourcePolicy;
 import org.dspace.content.Item;
 import org.dspace.content.MetadataSchemaEnum;
+import org.dspace.content.MetadataValue;
 import org.dspace.content.Relationship;
 import org.dspace.content.WorkspaceItem;
 import org.dspace.content.clarin.ClarinLicense;
@@ -43,6 +45,7 @@ public class DefaultItemVersionProvider extends AbstractVersionProvider implemen
 
     Logger log = org.apache.logging.log4j.LogManager.getLogger(DefaultItemVersionProvider.class);
     private static final String UNTITLED = "Untitled"; // Default title for items without a name
+    private static final List<String> LINK_QUALIFIERS = List.of("replaces", "isreplacedby");
 
     @Autowired(required = true)
     protected WorkspaceItemService workspaceItemService;
@@ -77,6 +80,8 @@ public class DefaultItemVersionProvider extends AbstractVersionProvider implemen
     public void deleteVersionedItem(Context c, Version versionToDelete, VersionHistory history)
         throws SQLException {
         try {
+            removeLinksToDeletedItem(c, versionToDelete, history);
+
             // if versionToDelete is the current version we have to reinstate the previous version
             // and reset canonical
             if (versionHistoryService.isLastVersion(c, history, versionToDelete)
@@ -107,6 +112,43 @@ public class DefaultItemVersionProvider extends AbstractVersionProvider implemen
             identifierService.delete(c, itemToDelete);
         } catch (SQLException | AuthorizeException | IdentifierException e) {
             throw new RuntimeException(e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Remove the dc.relation.replaces and dc.relation.isreplacedby links to the item being deleted
+     * from the other versions of its history.
+     */
+    private void removeLinksToDeletedItem(Context c, Version versionToDelete, VersionHistory history)
+        throws SQLException, AuthorizeException {
+        Item deleted = versionToDelete.getItem();
+        // the links are made from the first dc.identifier.uri
+        String uri = itemService.getMetadataFirstValue(deleted, "dc", "identifier", "uri", Item.ANY);
+        if (uri == null) {
+            return;
+        }
+        for (Version version : versioningService.getVersionsByHistory(c, history)) {
+            Item item = version.getItem();
+            if (item != null && !item.equals(deleted)) {
+                removeLinks(c, item, uri);
+            }
+        }
+    }
+
+    private void removeLinks(Context c, Item item, String uri) throws SQLException, AuthorizeException {
+        List<MetadataValue> links = LINK_QUALIFIERS.stream()
+            .flatMap(qualifier -> itemService.getMetadata(item, "dc", "relation", qualifier, Item.ANY).stream())
+            .filter(link -> uri.equals(link.getValue()))
+            .collect(Collectors.toList());
+        if (links.isEmpty()) {
+            return;
+        }
+        itemService.removeMetadataValues(c, item, links);
+        c.turnOffAuthorisationSystem();
+        try {
+            itemService.update(c, item);
+        } finally {
+            c.restoreAuthSystemState();
         }
     }
 

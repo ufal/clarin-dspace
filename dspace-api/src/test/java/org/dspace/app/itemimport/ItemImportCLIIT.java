@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -30,6 +31,8 @@ import org.apache.commons.io.file.PathUtils;
 import org.dspace.AbstractIntegrationTestWithDatabase;
 import org.dspace.app.itemimport.factory.ItemImportServiceFactory;
 import org.dspace.app.itemimport.service.ItemImportService;
+import org.dspace.builder.ClarinLicenseBuilder;
+import org.dspace.builder.ClarinLicenseLabelBuilder;
 import org.dspace.builder.CollectionBuilder;
 import org.dspace.builder.CommunityBuilder;
 import org.dspace.builder.EntityTypeBuilder;
@@ -40,9 +43,16 @@ import org.dspace.content.Collection;
 import org.dspace.content.EntityType;
 import org.dspace.content.Item;
 import org.dspace.content.Relationship;
+import org.dspace.content.clarin.ClarinLicense;
+import org.dspace.content.clarin.ClarinLicenseLabel;
+import org.dspace.content.clarin.ClarinLicenseResourceMapping;
+import org.dspace.content.factory.ClarinServiceFactory;
 import org.dspace.content.factory.ContentServiceFactory;
 import org.dspace.content.service.ItemService;
 import org.dspace.content.service.RelationshipService;
+import org.dspace.content.service.clarin.ClarinLicenseLabelService;
+import org.dspace.content.service.clarin.ClarinLicenseResourceMappingService;
+import org.dspace.content.service.clarin.ClarinLicenseService;
 import org.dspace.identifier.factory.IdentifierServiceFactory;
 import org.dspace.identifier.service.IdentifierService;
 import org.dspace.services.ConfigurationService;
@@ -69,6 +79,11 @@ public class ItemImportCLIIT extends AbstractIntegrationTestWithDatabase {
     private RelationshipService relationshipService = ContentServiceFactory.getInstance().getRelationshipService();
     private ConfigurationService configurationService = DSpaceServicesFactory.getInstance().getConfigurationService();
     private IdentifierService identifierService = IdentifierServiceFactory.getInstance().getIdentifierService();
+    private ClarinLicenseService clarinLicenseService = ClarinServiceFactory.getInstance().getClarinLicenseService();
+    private ClarinLicenseLabelService clarinLicenseLabelService = ClarinServiceFactory.getInstance()
+            .getClarinLicenseLabelService();
+    private ClarinLicenseResourceMappingService clarinLicenseResourceMappingService = ClarinServiceFactory
+            .getInstance().getClarinLicenseResourceMappingService();
     private Collection collection;
     private Path tempDir;
     private Path workDir;
@@ -169,6 +184,40 @@ public class ItemImportCLIIT extends AbstractIntegrationTestWithDatabase {
 
         checkMetadata();
         checkBitstream();
+    }
+
+    @Test
+    public void importItemWithLicense() throws Exception {
+        createImportedLicense();
+
+        String[] args = new String[] { "import", "-a", "-e", admin.getEmail(), "-c", collection.getID().toString(),
+                "-s", createSafWithLicense("Imported Licence", null).toString(), "-m", tempDir + "/mapfile.out" };
+        perfomImportScript(args);
+
+        assertFileLicense("Imported Licence");
+    }
+
+    @Test
+    public void importItemWithLicenseLink() throws Exception {
+        createImportedLicense();
+
+        // an old name of the license, but its link
+        String[] args = new String[] { "import", "-a", "-e", admin.getEmail(), "-c", collection.getID().toString(),
+                "-s", createSafWithLicense("Old Licence", "http://example.com/imported-licence").toString(),
+                "-m", tempDir + "/mapfile.out" };
+        perfomImportScript(args);
+
+        assertFileLicense("Imported Licence");
+    }
+
+    @Test
+    public void importItemWithUnknownLicense() throws Exception {
+        String[] args = new String[] { "import", "-a", "-e", admin.getEmail(), "-c", collection.getID().toString(),
+                "-s", createSafWithLicense("Unknown Licence", null).toString(), "-m", tempDir + "/mapfile.out" };
+
+        Exception e = assertThrows(Exception.class, () -> perfomImportScript(args));
+        assertThat(ExceptionUtils.getRootCause(e).getMessage(), containsString("no license is named Unknown Licence"));
+        assertFalse(itemService.findByMetadataField(context, "dc", "title", null, publicationTitle).hasNext());
     }
 
     @Test
@@ -715,6 +764,44 @@ public class ItemImportCLIIT extends AbstractIntegrationTestWithDatabase {
         assertEquals(1, relationships.size());
         assertEquals(author.getID(), relationships.get(0).getRightItem().getID());
         assertEquals(item.getID(), relationships.get(0).getLeftItem().getID());
+    }
+
+    private void createImportedLicense() throws Exception {
+        context.turnOffAuthorisationSystem();
+        ClarinLicenseLabel label = ClarinLicenseLabelBuilder.createClarinLicenseLabel(context).build();
+        label.setLabel("PUB");
+        label.setExtended(false);
+        clarinLicenseLabelService.update(context, label);
+        ClarinLicense license = ClarinLicenseBuilder.createClarinLicense(context).build();
+        license.setName("Imported Licence");
+        license.setDefinition("http://example.com/imported-licence");
+        license.setLicenseLabels(new HashSet<>(List.of(label)));
+        clarinLicenseService.update(context, license);
+        context.restoreAuthSystemState();
+    }
+
+    private void assertFileLicense(String licenseName) throws Exception {
+        Bitstream bitstream = findItemByTitle(publicationTitle).getBundles("ORIGINAL").get(0).getBitstreams().get(0);
+        List<ClarinLicenseResourceMapping> mappings =
+                clarinLicenseResourceMappingService.findByBitstreamUUID(context, bitstream.getID());
+        assertEquals(1, mappings.size());
+        assertEquals(licenseName, mappings.get(0).getLicense().getName());
+    }
+
+    private Path createSafWithLicense(String licenseName, String licenseLink) throws IOException {
+        Path safDir = Files.createDirectory(Path.of(tempDir.toString() + "/test"));
+        Path itemDir = Files.createDirectory(Path.of(safDir.toString() + "/item_000"));
+        Files.copy(getClass().getResourceAsStream("dublin_core.xml"), Path.of(itemDir + "/dublin_core.xml"));
+        Files.writeString(Path.of(itemDir + "/metadata_rights.xml"),
+                "<dublin_core schema=\"dc\">\n" +
+                "    <dcvalue element=\"rights\" qualifier=\"none\">" + licenseName + "</dcvalue>\n" +
+                "    <dcvalue element=\"rights\" qualifier=\"label\">PUB</dcvalue>\n" +
+                (licenseLink == null ? "" : "    <dcvalue element=\"rights\" qualifier=\"uri\">" + licenseLink
+                        + "</dcvalue>\n") +
+                "</dublin_core>");
+        Files.writeString(Path.of(itemDir + "/contents"), "file1.txt");
+        Files.writeString(Path.of(itemDir + "/file1.txt"), "TEST TEST TEST");
+        return safDir;
     }
 
     private void perfomImportScript(String[] args)

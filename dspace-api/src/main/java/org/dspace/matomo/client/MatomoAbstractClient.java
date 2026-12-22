@@ -137,14 +137,10 @@ public abstract class MatomoAbstractClient<C, T, U> implements MatomoClient {
     }
 
     protected void logError(U response, String body) {
-        String requestBody = StringUtils.replace(body, token, "***");
+        // The request holds the IP address of the visitor, so only the response is logged
         if (isNotSuccessful(response)) {
             String responseMessage = formatErrorMessage(response);
-            log.error(
-                "Cannot register the event on Matomo, REQUEST: {} - RESPONSE: {}",
-                requestBody,
-                responseMessage
-            );
+            log.error("Cannot register the event on Matomo, RESPONSE: {}", responseMessage);
             throw new MatomoClientException(responseMessage);
         }
         String responseBody = getResponseContent(response);
@@ -154,7 +150,7 @@ public abstract class MatomoAbstractClient<C, T, U> implements MatomoClient {
                 !MatomoResponse.SUCCESS.equals(matomoResponse.status()) ||
                 matomoResponse.invalid() > 0
         ) {
-            log.error("Unable to track requestBody: {}, response was: {}", requestBody, responseBody);
+            log.error("Unable to track the events on Matomo, response was: {}", responseBody);
         }
     }
 

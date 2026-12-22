@@ -8,6 +8,7 @@
 package org.dspace.app.rest.utils;
 
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import jakarta.servlet.http.HttpServletRequest;
 import org.apache.commons.lang3.StringUtils;
@@ -33,6 +34,21 @@ import org.springframework.web.filter.AbstractRequestLoggingFilter;
  * @author Andrea Bollini (andrea.bollini at 4science.it)
  */
 public class DSpaceAPIRequestLoggingFilter extends AbstractRequestLoggingFilter {
+    /** A "/" in a URL, also when the URL is encoded once or more inside another URL. */
+    private static final String SLASH = "(?:/|%(?:25)*2F)";
+
+    /** A character of a token, also an encoded one, but not an encoded "/", "?", "&" or "#". */
+    private static final String TOKEN_CHAR = "(?:[^/?&#%\\],\\s]|%(?!(?:25)*(?:2F|3F|26|23)))";
+
+    /**
+     * A token: the path segment after a route that carries one, or the value of a query parameter
+     * whose name ends in "token", or of "netid", which carries the Shibboleth registration token.
+     */
+    private static final Pattern TOKEN = Pattern.compile("("
+            + SLASH + "(?:request-a-copy|forgot|register|external-login|review-account)" + SLASH
+            + "|" + SLASH + "itemrequests" + SLASH + "(?!search\\b)"
+            + "|(?:token|netid)(?:=|%(?:25)*3D))" + TOKEN_CHAR + "+", Pattern.CASE_INSENSITIVE);
+
     @Autowired
     private ConfigurationService configurationService;
 
@@ -81,15 +97,22 @@ public class DSpaceAPIRequestLoggingFilter extends AbstractRequestLoggingFilter 
                 referrer = "unknown";
             }
         }
-        logger.info(message + " originated from " + referrer);
+        logger.info(hideTokens(message + " originated from " + referrer));
     }
 
     @Override
     protected void afterRequest(HttpServletRequest request, String message) {
         if (isAfterRequestLoggingEnabled()) {
-            logger.info(message);
+            logger.info(hideTokens(message));
         }
         ThreadContext.clearAll();
+    }
+
+    /**
+     * Replaces every token in the message with "***", so tokens do not end up in the logs.
+     */
+    private static String hideTokens(String message) {
+        return TOKEN.matcher(message).replaceAll("$1***");
     }
 
     private boolean isAfterRequestLoggingEnabled() {

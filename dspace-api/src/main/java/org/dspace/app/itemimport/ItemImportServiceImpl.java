@@ -814,6 +814,9 @@ public class ItemImportServiceImpl implements ItemImportService, InitializingBea
 
         // now fill out dublin core for item
         loadMetadata(c, myitem, itemPathDir);
+        if (!isTest) {
+            checkLicenseExists(c, myitem, itemname);
+        }
 
         // and the bitstreams from the contents file
         // process contents file, add bistreams and bundles, return any
@@ -956,6 +959,20 @@ public class ItemImportServiceImpl implements ItemImportService, InitializingBea
         }
 
         return myHash;
+    }
+
+    /**
+     * Refuse an item with a license label when the repository has no license for it, so its files
+     * are not imported without a license.
+     */
+    protected void checkLicenseExists(Context c, Item item, String itemname) throws SQLException {
+        if (CollectionUtils.isEmpty(itemService.getMetadata(item, "dc", "rights", "label", Item.ANY))
+                || Objects.nonNull(clarinLicenseService.findByItem(c, item))) {
+            return;
+        }
+        String licenseName = itemService.getMetadataFirstValue(item, "dc", "rights", null, Item.ANY);
+        throw new IllegalArgumentException("Item " + itemname + " has a license label, but "
+                + (Objects.isNull(licenseName) ? "no dc.rights" : "no license is named " + licenseName));
     }
 
     // Load all metadata schemas into the item.
