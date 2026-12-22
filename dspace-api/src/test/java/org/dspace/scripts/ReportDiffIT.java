@@ -1189,4 +1189,32 @@ public class ReportDiffIT extends AbstractIntegrationTestWithDatabase {
         assertThat("Numeric check index should not appear in diff paths", hasNumericIndexPath,
                 org.hamcrest.Matchers.is(false));
     }
+
+    /**
+     * Reports stored by CLARIN-DSpace 7.x stay in the database after the upgrade. The checks are paired by
+     * name, so a new report must still use the names of the stored one.
+     */
+    @Test
+    public void testReportStoredByClarin7IsComparedWithNewOne() throws Exception {
+        context.turnOffAuthorisationSystem();
+        ReportResult stored = reportResultService.create(context);
+        stored.setType("healthcheck");
+        stored.setValue("{\"checks\":[{\"name\":\"License summary\"," +
+                "\"report\":{\"licenses\":[{\"type\":\"PUB\",\"count\":3}]}}]}");
+        reportResultService.update(context, stored);
+        context.commit();
+        context.restoreAuthSystemState();
+        Thread.sleep(1000);
+
+        // the licenses are check number 3 in CLARIN-DSpace 7.x
+        ScriptLauncher.handleScript(new String[] { "health-report", "-c", "3" },
+                ScriptLauncher.getConfig(kernelImpl), new TestDSpaceRunnableHandler(), kernelImpl);
+
+        TestDSpaceRunnableHandler handler = new TestDSpaceRunnableHandler();
+        ScriptLauncher.handleScript(new String[] { "report-diff" },
+                ScriptLauncher.getConfig(kernelImpl), handler, kernelImpl);
+
+        assertThat(handler.getErrorMessages(), empty());
+        assertThat(handler.getInfoMessages(), hasItem(containsString(checkPath("License summary", "licenses"))));
+    }
 }

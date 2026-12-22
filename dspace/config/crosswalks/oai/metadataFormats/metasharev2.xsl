@@ -322,13 +322,15 @@
 		</ms:fundingType>
 	</xsl:template>
 	
+	<!-- The type is the name of an element, so take only one that META-SHARE knows. See languageResourceFilter in xoai.xml. -->
 	<xsl:template name="Type">
+        <xsl:variable name="types" select="'corpus', 'lexicalConceptualResource', 'languageDescription', 'toolService'"/>
         <xsl:choose>
-            <xsl:when test="/doc:metadata/doc:element[@name='metashare']/doc:element[@name='ResourceInfo#ContentInfo']/doc:element[@name='resourceType']/doc:element/doc:field[@name='value']">
-                <xsl:value-of select="/doc:metadata/doc:element[@name='metashare']/doc:element[@name='ResourceInfo#ContentInfo']/doc:element[@name='resourceType']/doc:element/doc:field[@name='value']"/>
+            <xsl:when test="/doc:metadata/doc:element[@name='metashare']/doc:element[@name='ResourceInfo#ContentInfo']/doc:element[@name='resourceType']/doc:element/doc:field[@name='value'][. = $types]">
+                <xsl:value-of select="(/doc:metadata/doc:element[@name='metashare']/doc:element[@name='ResourceInfo#ContentInfo']/doc:element[@name='resourceType']/doc:element/doc:field[@name='value'][. = $types])[1]"/>
             </xsl:when>
-            <xsl:when test="/doc:metadata/doc:element[@name='dc']/doc:element[@name='type']/doc:element/doc:field[@name='value']">
-                <xsl:value-of select="/doc:metadata/doc:element[@name='dc']/doc:element[@name='type']/doc:element/doc:field[@name='value']"/>
+            <xsl:when test="/doc:metadata/doc:element[@name='dc']/doc:element[@name='type']/doc:element/doc:field[@name='value'][. = $types]">
+                <xsl:value-of select="(/doc:metadata/doc:element[@name='dc']/doc:element[@name='type']/doc:element/doc:field[@name='value'][. = $types])[1]"/>
             </xsl:when>
             <xsl:otherwise>
                 <xsl:value-of select="fn:logMissing('type',$handle)"/>

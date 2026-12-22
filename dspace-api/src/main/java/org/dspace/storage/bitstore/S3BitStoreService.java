@@ -715,7 +715,17 @@ public class S3BitStoreService extends BaseBitStoreService {
         try (InputStream in = this.get(bitstream);
              FileOutputStream out = new FileOutputStream(tempFile)) {
             IOUtils.copy(in, out);
+        } catch (IOException e) {
+            releaseFile(tempFile);
+            throw e;
         }
         return tempFile;
+    }
+
+    @Override
+    public void releaseFile(File file) {
+        if (!file.delete()) {
+            log.warn("Cannot delete the temporary copy {} of an S3 file", file);
+        }
     }
 }

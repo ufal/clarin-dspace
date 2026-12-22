@@ -7,11 +7,13 @@
  */
 package org.dspace.app.rest.repository;
 
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -34,6 +36,7 @@ import org.dspace.content.DSpaceObject;
 import org.dspace.content.Item;
 import org.dspace.content.PreviewContent;
 import org.dspace.content.Thumbnail;
+import org.dspace.content.service.BitstreamService;
 import org.dspace.content.service.ItemService;
 import org.dspace.content.service.PreviewContentService;
 import org.dspace.core.Constants;
@@ -65,6 +68,9 @@ public class MetadataBitstreamRestRepository extends DSpaceRestRepository<Metada
     ItemService itemService;
 
     @Autowired
+    BitstreamService bitstreamService;
+
+    @Autowired
     PreviewContentService previewContentService;
 
     @Autowired
@@ -81,6 +87,7 @@ public class MetadataBitstreamRestRepository extends DSpaceRestRepository<Metada
      * The caller needs READ on that item (401 for anonymous, 403 otherwise); the check runs before any preview
      * content is generated or stored. Files whose metadata the caller cannot read are left out, by the same rule as in
      * {@link BitstreamRestRepository#findOne}.
+     * The content of HTML files is left out, see {@link #findHtmlPreview}.
      */
     @SearchRestMethod(name = "byHandle")
     public Page<MetadataBitstreamWrapperRest> findByHandle(@Parameter(value = "handle", required = true) String handle,
@@ -121,9 +128,7 @@ public class MetadataBitstreamRestRepository extends DSpaceRestRepository<Metada
         List<Bundle> bundles = findEnabledBundles(fileGrpTypes, item);
         if (!authorizeService.isAdmin(context, item)) {
             // Files of older items can still have their own READ policies in these bundles
-            List<String> restricted = Arrays.asList(configurationService.getArrayProperty(
-                    "core.authorization.restricted-bundle", Constants.DEFAULT_RESTRICTED_BUNDLES));
-            bundles.removeIf(bundle -> restricted.contains(bundle.getName()));
+            bundles.removeIf(bundle -> restrictedBundles().contains(bundle.getName()));
         }
         List<Bitstream> bitstreams = new ArrayList<>();
         for (Bundle bundle : bundles) {
@@ -144,13 +149,10 @@ public class MetadataBitstreamRestRepository extends DSpaceRestRepository<Metada
         List<Bitstream> page = bitstreams.stream()
                 .skip(pageable.getOffset()).limit(pageable.getPageSize()).collect(Collectors.toList());
         for (Bitstream bitstream : page) {
-            String url = previewContentService.composePreviewURL(context, item, bitstream, contextPath);
             List<FileInfo> fileInfos = new ArrayList<>();
             boolean canPreview = previewContentService.canPreview(context, bitstream, true);
-            String mimeType = bitstream.getFormat(context).getMIMEType();
-            // HTML content could be longer than the limit, so we do not store it in the DB.
-            // It has to be generated even if property is false.
-            if (StringUtils.equals(mimeType, TEXT_HTML_MIME_TYPE) || canPreview) {
+            // canPreview covers both file.preview.enabled and READ authorization
+            if (canPreview && !isHtml(context, bitstream)) {
                 try {
                     // Generate new content if we didn't find any
                     if (!previewContentService.hasPreview(context, bitstream)) {
@@ -163,11 +165,7 @@ public class MetadataBitstreamRestRepository extends DSpaceRestRepository<Metada
                                 log.warn("Cannot create preview content for bitstream: {} because: {}",
                                         bitstream.getID(), e.getMessage());
                             }
-                            // Do not store HTML content in the database because it could be longer than the limit
-                            // of the database column
-                            if (!fileInfos.isEmpty() &&
-                                !StringUtils.equals(TEXT_HTML_MIME_TYPE,
-                                        bitstream.getFormat(context).getMIMEType())) {
+                            if (!fileInfos.isEmpty()) {
                                 for (FileInfo fi : fileInfos) {
                                     previewContentService.createPreviewContent(context, bitstream, fi);
                                 }
@@ -185,10 +183,7 @@ public class MetadataBitstreamRestRepository extends DSpaceRestRepository<Metada
                             bitstream.getID(), e.getMessage());
                 }
             }
-            MetadataBitstreamWrapper bts = new MetadataBitstreamWrapper(bitstream, fileInfos,
-                    bitstream.getFormat(context).getMIMEType(),
-                    bitstream.getDescription(), url, canPreview);
-            rs.add(metadataBitstreamWrapperConverter.convert(bts, utils.obtainProjection()));
+            rs.add(toRest(context, item, bitstream, fileInfos, canPreview, contextPath));
         }
 
         // commit changes if any preview content was generated
@@ -197,6 +192,49 @@ public class MetadataBitstreamRestRepository extends DSpaceRestRepository<Metada
         }
 
         return new PageImpl<>(rs, pageable, bitstreams.size());
+    }
+
+    /**
+     * The preview of one HTML file. It is not stored in the database because it could be longer than the limit of the
+     * database column, so the file is read only when the user opens its preview.
+     *
+     * @return the file with its content, or null when the file has no HTML preview or the user cannot read it
+     */
+    @SearchRestMethod(name = "htmlPreview")
+    public MetadataBitstreamWrapperRest findHtmlPreview(@Parameter(value = "uuid", required = true) UUID uuid)
+            throws Exception {
+        Context context = obtainContext();
+        Bitstream bitstream = bitstreamService.find(context, uuid);
+        if (Objects.isNull(bitstream) || bitstream.isDeleted() || !isHtml(context, bitstream)
+                || !(bitstreamService.getParentObject(context, bitstream) instanceof Item item)
+                || !authorizeService.authorizeActionBoolean(context, item, Constants.READ)
+                || (!authorizeService.isAdmin(context, item) && bitstream.getBundles().stream()
+                        .anyMatch(bundle -> restrictedBundles().contains(bundle.getName())))
+                || !previewContentService.canPreview(context, bitstream, true)) {
+            return null;
+        }
+        String contextPath = getRequestService().getCurrentRequest().getHttpServletRequest().getContextPath();
+        return toRest(context, item, bitstream, previewContentService.getFilePreviewContent(context, bitstream), true,
+                contextPath);
+    }
+
+    private List<String> restrictedBundles() {
+        return Arrays.asList(configurationService.getArrayProperty(
+                "core.authorization.restricted-bundle", Constants.DEFAULT_RESTRICTED_BUNDLES));
+    }
+
+    private boolean isHtml(Context context, Bitstream bitstream) throws SQLException {
+        return StringUtils.equals(bitstream.getFormat(context).getMIMEType(), TEXT_HTML_MIME_TYPE);
+    }
+
+    private MetadataBitstreamWrapperRest toRest(Context context, Item item, Bitstream bitstream,
+                                                List<FileInfo> fileInfos, boolean canPreview, String contextPath)
+            throws Exception {
+        String url = previewContentService.composePreviewURL(context, item, bitstream, contextPath);
+        MetadataBitstreamWrapper bts = new MetadataBitstreamWrapper(bitstream, fileInfos,
+                bitstream.getFormat(context).getMIMEType(),
+                bitstream.getDescription(), url, canPreview);
+        return metadataBitstreamWrapperConverter.convert(bts, utils.obtainProjection());
     }
 
     /**

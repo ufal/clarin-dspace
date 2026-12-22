@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Set;
 import javax.xml.XMLConstants;
 import javax.xml.namespace.NamespaceContext;
 import javax.xml.parsers.DocumentBuilder;
@@ -36,7 +37,6 @@ import javax.xml.xpath.XPathFactory;
 
 import org.apache.commons.io.IOUtils;
 import org.dspace.app.rest.test.AbstractControllerIntegrationTest;
-import org.dspace.app.rest.utils.SolrOAIReindexer;
 import org.dspace.app.util.XMLUtils;
 import org.dspace.builder.BitstreamBuilder;
 import org.dspace.builder.CollectionBuilder;
@@ -45,8 +45,10 @@ import org.dspace.builder.ItemBuilder;
 import org.dspace.content.Collection;
 import org.dspace.content.Item;
 import org.dspace.core.Constants;
+import org.dspace.core.Context;
 import org.dspace.services.ConfigurationService;
 import org.dspace.solr.MockSolrServer;
+import org.dspace.xoai.app.XOAI;
 import org.dspace.xoai.data.DSpaceItem;
 import org.dspace.xoai.services.api.cache.XOAICacheService;
 import org.dspace.xoai.services.api.solr.SolrServerResolver;
@@ -56,6 +58,7 @@ import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.config.AutowireCapableBeanFactory;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -83,7 +86,7 @@ public class CmdiDownloadLinkIT extends AbstractControllerIntegrationTest {
     private ConfigurationService configurationService;
 
     @Autowired
-    private SolrOAIReindexer solrOAIReindexer;
+    private AutowireCapableBeanFactory beanFactory;
 
     // Mock OAI cache to disable it during tests (avoids side-effects from cache state)
     @MockBean
@@ -123,9 +126,6 @@ public class CmdiDownloadLinkIT extends AbstractControllerIntegrationTest {
         if (itemRepositoryResolver != null) {
             ReflectionTestUtils.setField(itemRepositoryResolver, "itemRepository", null);
         }
-
-        // Ensure the reindexer also uses the embedded Solr client
-        ReflectionTestUtils.setField(solrOAIReindexer, "solrServerResolver", solrServerResolver);
     }
 
     @After
@@ -168,7 +168,7 @@ public class CmdiDownloadLinkIT extends AbstractControllerIntegrationTest {
         context.restoreAuthSystemState();
 
         // Index the item in the xoai Solr core so it can be retrieved via OAI-PMH
-        solrOAIReindexer.reindexItem(item);
+        indexInOai(item);
 
         // Build the OAI identifier the same way production code does (see DSpaceItem#buildIdentifier)
         String oaiIdentifier = DSpaceItem.buildIdentifier(item.getHandle());
@@ -229,7 +229,7 @@ public class CmdiDownloadLinkIT extends AbstractControllerIntegrationTest {
             }
         }
         context.restoreAuthSystemState();
-        solrOAIReindexer.reindexItem(item);
+        indexInOai(item);
 
         String response = getClient().perform(get("/oai/request")
                         .param("verb", "GetRecord")
@@ -251,6 +251,15 @@ public class CmdiDownloadLinkIT extends AbstractControllerIntegrationTest {
                     .andExpect(status().isOk())
                     .andExpect(content().string(BITSTREAM_CONTENT));
         }
+    }
+
+    /**
+     * Index the item in the xoai Solr core, OAI and the citations find it there.
+     */
+    private void indexInOai(Item item) throws Exception {
+        XOAI indexer = new XOAI(new Context(), false, false);
+        beanFactory.autowireBean(indexer);
+        indexer.update(Set.of(item.getID()));
     }
 
     /**

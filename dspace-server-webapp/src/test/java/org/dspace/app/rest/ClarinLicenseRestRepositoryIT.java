@@ -57,6 +57,7 @@ import org.dspace.content.clarin.ClarinLicense;
 import org.dspace.content.clarin.ClarinLicenseLabel;
 import org.dspace.content.clarin.ClarinLicenseResourceMapping;
 import org.dspace.content.clarin.ClarinUserRegistration;
+import org.dspace.content.service.BitstreamService;
 import org.dspace.content.service.clarin.ClarinLicenseLabelService;
 import org.dspace.content.service.clarin.ClarinLicenseResourceMappingService;
 import org.dspace.content.service.clarin.ClarinLicenseService;
@@ -76,6 +77,9 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 public class ClarinLicenseRestRepositoryIT extends AbstractControllerIntegrationTest {
 
     private static final String BASE_URI = "/api/core/clarinlicenses";
+
+    @Autowired
+    BitstreamService bitstreamService;
 
     @Autowired
     ClarinLicenseService clarinLicenseService;
@@ -488,6 +492,41 @@ public class ClarinLicenseRestRepositoryIT extends AbstractControllerIntegration
                 .andExpect(status().isNotFound());
     }
 
+    // 400
+    @Test
+    public void deleteUsedClarinLicense() throws Exception {
+        context.turnOffAuthorisationSystem();
+        // the file gets the license from the metadata of its item
+        Bitstream bitstream = BitstreamBuilder.createBitstream(context, publicItem1, toInputStream("test", UTF_8))
+                .build();
+        context.restoreAuthSystemState();
+
+        String authTokenAdmin = getAuthToken(admin.getEmail(), password);
+        getClient(authTokenAdmin).perform(delete(BASE_URI + "/" + firstCLicense.getID()))
+                .andExpect(status().isBadRequest());
+
+        getClient(authTokenAdmin).perform(get(BASE_URI + "/" + firstCLicense.getID()))
+                .andExpect(status().isOk());
+        Assert.assertEquals(1, clarinLicenseResourceMappingService
+                .findByBitstreamUUID(context, bitstream.getID()).size());
+    }
+
+    @Test
+    public void deleteClarinLicenseOfDeletedBitstream() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Bitstream bitstream = BitstreamBuilder.createBitstream(context, publicItem1, toInputStream("test", UTF_8))
+                .build();
+        // a file deleted before its mappings were removed together with it
+        bitstream.setDeleted(true);
+        bitstreamService.update(context, bitstream);
+        context.restoreAuthSystemState();
+        Assert.assertEquals(1, clarinLicenseResourceMappingService
+                .findByBitstreamUUID(context, bitstream.getID()).size());
+
+        getClient(getAuthToken(admin.getEmail(), password)).perform(delete(BASE_URI + "/" + firstCLicense.getID()))
+                .andExpect(status().isNoContent());
+    }
+
     // 401
     @Test
     public void unauthorizedDeleteClarinLicense() throws Exception {
@@ -544,7 +583,7 @@ public class ClarinLicenseRestRepositoryIT extends AbstractControllerIntegration
 
     /**
      * PUT /api/core/items/{uuid}/bundles?licenseID= moves every ORIGINAL bitstream from its license to the new one
-     * and writes the dc.rights metadata of the item; an unknown id (-1) only detaches.
+     * and writes the dc.rights metadata of the item; the id -1 only detaches.
      */
     @Test
     public void updateLicenseForBundleAttachesAndDetachesLicense() throws Exception {
@@ -584,7 +623,7 @@ public class ClarinLicenseRestRepositoryIT extends AbstractControllerIntegration
             Assert.assertEquals(firstCLicense.getID(), mappings.get(0).getLicense().getID());
         }
 
-        // an unknown license id only detaches the current license
+        // the id -1 only detaches the current license
         getClient(tokenAdmin).perform(put(itemUri + "/bundles").param("licenseID", "-1"))
                 .andExpect(status().isOk());
         getClient(tokenAdmin).perform(get(itemUri))
@@ -596,6 +635,37 @@ public class ClarinLicenseRestRepositoryIT extends AbstractControllerIntegration
             Assert.assertTrue(clarinLicenseResourceMappingService.findByBitstreamUUID(context, bitstream.getID())
                     .isEmpty());
         }
+    }
+
+    /**
+     * When the new license does not exist anymore, the item keeps its current license.
+     */
+    @Test
+    public void updateLicenseForBundleKeepsLicenseWhenNewOneDoesNotExist() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Collection col = CollectionBuilder.createCollection(context, parentCommunity).withName("Bundle col").build();
+        Item item = ItemBuilder.createItem(context, col).withTitle("Item with license").build();
+        Bitstream bitstream = BitstreamBuilder.createBitstream(context, item, toInputStream("test", UTF_8))
+                .withName("file.txt")
+                .build();
+        context.restoreAuthSystemState();
+        String tokenAdmin = getAuthToken(admin.getEmail(), password);
+        String itemUri = "/api/core/items/" + item.getID();
+        getClient(tokenAdmin).perform(put(itemUri + "/bundles")
+                        .param("licenseID", String.valueOf(firstCLicense.getID())))
+                .andExpect(status().isOk());
+
+        getClient(tokenAdmin).perform(put(itemUri + "/bundles")
+                        .param("licenseID", String.valueOf(Integer.MAX_VALUE)))
+                .andExpect(status().isUnprocessableEntity());
+
+        getClient(tokenAdmin).perform(get(itemUri))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.metadata['dc.rights'][0].value", is(firstCLicense.getName())));
+        List<ClarinLicenseResourceMapping> mappings =
+                clarinLicenseResourceMappingService.findByBitstreamUUID(context, bitstream.getID());
+        Assert.assertEquals(1, mappings.size());
+        Assert.assertEquals(firstCLicense.getID(), mappings.get(0).getLicense().getID());
     }
 
     /**

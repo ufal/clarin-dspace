@@ -110,6 +110,15 @@ public interface RequestItemService {
     void update(Context context, RequestItem requestItem);
 
     /**
+     * Give the request an access token when its files are sent as a link and it has no token yet.
+     *
+     * @param context     current DSpace context.
+     * @param requestItem the request, the caller saves it.
+     * @throws SQLException if the license of the files cannot be read.
+     */
+    void addAccessTokenIfSentAsLink(Context context, RequestItem requestItem) throws SQLException;
+
+    /**
      * Remove the record from the database.
      *
      * @param context current DSpace context.

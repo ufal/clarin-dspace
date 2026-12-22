@@ -69,7 +69,7 @@ public class HealthReportIT extends AbstractIntegrationTestWithDatabase {
     private static final String LICENSE_TEXT = "This is a PUB License.";
 
     /** Name of the license check, as registered in {@code config/modules/healthcheck.cfg}. */
-    private static final String LICENSE_CHECK = "License";
+    private static final String LICENSE_CHECK = "License summary";
     /** Name of the general information check, as registered in {@code config/modules/healthcheck.cfg}. */
     private static final String INFO_CHECK = "General Information";
     /** Name of the item check, as registered in {@code config/modules/healthcheck.cfg}. */

@@ -246,6 +246,8 @@
             <XSLT>metadataFormats/metasharev2.xsl</XSLT>
             <Namespace>http://www.ilsp.gr/META-XMLSchema</Namespace>
             <SchemaLocation>http://metashare.ilsp.gr/META-XMLSchema/v2.0/META-SHARE-Resource.xsd</SchemaLocation>
+            <!-- META-SHARE describes only language resources and tools -->
+            <Filter ref="languageResourceFilter"/>
         </Format>
         <Format id="cmdi">
             <Prefix>cmdi</Prefix>
@@ -257,8 +259,8 @@
         <Format id="olac">
             <Prefix>olac</Prefix>
             <XSLT>metadataFormats/olac.xsl</XSLT>
-            <Namespace>http://www.language-archives.org/OLAC/1.1/olac.xsd</Namespace>
-            <SchemaLocation>http://www.language-archives.org/OLAC/1.1/</SchemaLocation>
+            <Namespace>http://www.language-archives.org/OLAC/1.1/</Namespace>
+            <SchemaLocation>http://www.language-archives.org/OLAC/1.1/olac.xsd</SchemaLocation>
         </Format>
         <Format id="oai_datacite">
             <Prefix>oai_datacite</Prefix>
@@ -306,9 +308,28 @@
 
 
     <Filters>
+        <!-- This filter is only used in the OpenAIRE data context ([oai]/openaire_data).
+             It returns an Item record:
+               * If it is publicly accessible OR Withdrawn (for tombstones)
+               * AND the Openaire "dc.relation" is specified
+        -->
         <Filter id="openaireFilter">
             <Definition>
-                <Custom ref="openaireRelationCondition"/>
+                <And>
+                    <LeftCondition>
+                        <Or>
+                            <LeftCondition>
+                                <Custom ref="itemAccessCondition"/>
+                            </LeftCondition>
+                            <RightCondition>
+                                <Custom ref="itemWithdrawnCondition"/>
+                            </RightCondition>
+                        </Or>
+                    </LeftCondition>
+                    <RightCondition>
+                        <Custom ref="openaireRelationCondition"/>
+                    </RightCondition>
+                </And>
             </Definition>
         </Filter>
         <Filter id="ExcludeItemsInComOrCol">
@@ -321,6 +342,18 @@
                         <Custom ref="excludeTeachingCom"/>
                     </RightCondition>
                 </And>
+            </Definition>
+        </Filter>
+        <Filter id="languageResourceFilter">
+            <Definition>
+                <Or>
+                    <LeftCondition>
+                        <Custom ref="isLanguageResourceCondition"/>
+                    </LeftCondition>
+                    <RightCondition>
+                        <Custom ref="hasMetashareResourceTypeCondition"/>
+                    </RightCondition>
+                </Or>
             </Definition>
         </Filter>
         <Filter id="elgFilter">
@@ -428,28 +461,28 @@
                         </And>
                     </LeftCondition>
                     <RightCondition>
-                        <Or>
+                        <And>
                             <LeftCondition>
-                                <And>
+                                <Or>
                                     <LeftCondition>
-                                        <Or>
-                                            <LeftCondition>
-                                                <Custom ref="itemAccessCondition"/>
-                                            </LeftCondition>
-                                            <RightCondition>
-                                                <Custom ref="itemWithdrawnCondition"/>
-                                            </RightCondition>
-                                        </Or>
+                                        <Custom ref="itemAccessCondition"/>
                                     </LeftCondition>
                                     <RightCondition>
-                                        <Custom ref="driverAccessCondition"/>
+                                        <Custom ref="itemWithdrawnCondition"/>
                                     </RightCondition>
-                                </And>
+                                </Or>
                             </LeftCondition>
                             <RightCondition>
-                                <Custom ref="openaireRelationCondition"/>
+                                <Or>
+                                    <LeftCondition>
+                                        <Custom ref="driverAccessCondition"/>
+                                    </LeftCondition>
+                                    <RightCondition>
+                                        <Custom ref="openaireRelationCondition"/>
+                                    </RightCondition>
+                                </Or>
                             </RightCondition>
-                        </Or>
+                        </And>
                     </RightCondition>
                 </And>
             </Definition>
@@ -779,6 +812,20 @@
             <Class>org.dspace.xoai.filter.DSpaceAtLeastOneMetadataFilter</Class>
             <Configuration>
                 <string name="field">dc.type</string>
+                <string name="operator">equal</string>
+                <list name="values">
+                    <string>corpus</string>
+                    <string>lexicalConceptualResource</string>
+                    <string>languageDescription</string>
+                    <string>toolService</string>
+                </list>
+            </Configuration>
+        </CustomCondition>
+
+        <CustomCondition id="hasMetashareResourceTypeCondition">
+            <Class>org.dspace.xoai.filter.DSpaceAtLeastOneMetadataFilter</Class>
+            <Configuration>
+                <string name="field">metashare.ResourceInfo#ContentInfo.resourceType</string>
                 <string name="operator">equal</string>
                 <list name="values">
                     <string>corpus</string>

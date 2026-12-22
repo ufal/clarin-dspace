@@ -25,6 +25,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
 import org.dspace.app.rest.model.BitstreamRest;
 import org.dspace.app.rest.utils.ContextUtil;
+import org.dspace.app.statistics.clarin.ClarinFileDownloadLogger;
 import org.dspace.authorize.AuthorizeException;
 import org.dspace.authorize.service.AuthorizeService;
 import org.dspace.content.Bitstream;
@@ -194,6 +195,7 @@ public class BitstreamByHandleRestController {
                         request,
                         context,
                         bitstream));
+                ClarinFileDownloadLogger.logFile(context, bitstream);
             }
 
             // Retrieve content metadata
@@ -202,19 +204,20 @@ public class BitstreamByHandleRestController {
             String name = StringUtils.isNotBlank(bitstream.getName())
                     ? bitstream.getName() : bitstream.getID().toString();
 
+            // findBitstreamByName searches ORIGINAL bundles only, so every hit here is safe to redirect.
+            if (isS3DirectDownload(bitstream)) {
+                context.complete();
+                redirectToS3DownloadUrl(name, bitstream.getInternalId(), mimeType, response);
+                return;
+            }
+
             response.setContentType(mimeType);
             response.setHeader(HttpHeaders.CONTENT_DISPOSITION,
                     buildContentDisposition(name));
+
             long size = bitstream.getSizeBytes();
             if (size > 0) {
                 response.setHeader(HttpHeaders.CONTENT_LENGTH, String.valueOf(size));
-            }
-
-            // findBitstreamByName searches ORIGINAL bundles only, so every hit here is safe to redirect.
-            if (s3DirectDownloadEnabled()) {
-                context.complete();
-                redirectToS3DownloadUrl(name, bitstream.getInternalId(), response);
-                return;
             }
 
             if (RequestMethod.HEAD.name().equals(request.getMethod())) {
@@ -252,13 +255,15 @@ public class BitstreamByHandleRestController {
     }
 
 
-    private boolean s3DirectDownloadEnabled() {
-        return configurationService.getBooleanProperty("s3.download.direct.enabled")
+    private boolean isS3DirectDownload(Bitstream bitstream) {
+        // store 0 is the local assetstore, S3 does not have its files
+        return bitstream.getStoreNumber() != 0
+                && configurationService.getBooleanProperty("s3.download.direct.enabled")
                 && configurationService.getBooleanProperty("assetstore.s3.enabled");
     }
 
     /** Send a 302 to a presigned S3 URL instead of streaming the file through this backend. */
-    private void redirectToS3DownloadUrl(String bitName, String bitInternalId,
+    private void redirectToS3DownloadUrl(String bitName, String bitInternalId, String mimeType,
                                          HttpServletResponse response) throws IOException {
         try {
             String bucket = configurationService.getProperty("assetstore.s3.bucketName", "");
@@ -274,7 +279,7 @@ public class BitstreamByHandleRestController {
             int expirationTime = configurationService.getIntProperty("s3.download.direct.expiration", 3600);
             String presignedUrl = s3DirectDownloadService
                     .generatePresignedUrl(bucket, bitstreamPath, expirationTime, bitName,
-                            buildContentDisposition(bitName));
+                            buildContentDisposition(bitName), mimeType);
 
             if (StringUtils.isBlank(presignedUrl)) {
                 throw new IllegalStateException("Failed to generate presigned URL for bitstream: " + bitInternalId);
@@ -285,7 +290,7 @@ public class BitstreamByHandleRestController {
         } catch (Exception e) {
             log.error("Error generating S3 presigned URL for bitstream: {}", bitInternalId, e);
             response.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
-                    "Error generating download URL.");
+                    "The file could not be downloaded from the storage.");
         }
     }
 

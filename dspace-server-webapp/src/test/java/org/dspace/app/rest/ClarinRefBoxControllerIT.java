@@ -18,8 +18,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.util.Set;
+
 import org.dspace.app.rest.test.AbstractControllerIntegrationTest;
-import org.dspace.app.rest.utils.SolrOAIReindexer;
 import org.dspace.app.rest.utils.Utils;
 import org.dspace.builder.CollectionBuilder;
 import org.dspace.builder.CommunityBuilder;
@@ -27,9 +28,11 @@ import org.dspace.builder.GroupBuilder;
 import org.dspace.builder.ItemBuilder;
 import org.dspace.content.Collection;
 import org.dspace.content.Item;
+import org.dspace.core.Context;
 import org.dspace.eperson.Group;
 import org.dspace.services.ConfigurationService;
 import org.dspace.solr.MockSolrServer;
+import org.dspace.xoai.app.XOAI;
 import org.dspace.xoai.services.api.cache.XOAICacheService;
 import org.dspace.xoai.services.api.solr.SolrServerResolver;
 import org.dspace.xoai.services.api.xoai.ItemRepositoryResolver;
@@ -38,6 +41,7 @@ import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.config.AutowireCapableBeanFactory;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.TestPropertySource;
@@ -53,7 +57,7 @@ public class ClarinRefBoxControllerIT extends AbstractControllerIntegrationTest 
     ConfigurationService configurationService;
 
     @Autowired
-    SolrOAIReindexer solrOAIReindexer;
+    AutowireCapableBeanFactory beanFactory;
 
     // Mock OAI cache to disable it during tests (avoids side-effects from cache state)
     @MockBean
@@ -99,9 +103,6 @@ public class ClarinRefBoxControllerIT extends AbstractControllerIntegrationTest 
             ReflectionTestUtils.setField(itemRepositoryResolver, "itemRepository", null);
         }
 
-        // Ensure the reindexer also uses the embedded Solr client
-        ReflectionTestUtils.setField(solrOAIReindexer, "solrServerResolver", solrServerResolver);
-
         context.turnOffAuthorisationSystem();
         parentCommunity = CommunityBuilder.createCommunity(context).withName("test").build();
         collection = CollectionBuilder.createCollection(context, parentCommunity).withName("Collection 1").build();
@@ -123,7 +124,9 @@ public class ClarinRefBoxControllerIT extends AbstractControllerIntegrationTest 
         context.restoreAuthSystemState();
 
         // Index the test item in the xoai Solr core so the citations endpoint can find it.
-        solrOAIReindexer.reindexItem(item);
+        XOAI indexer = new XOAI(new Context(), false, false);
+        beanFactory.autowireBean(indexer);
+        indexer.update(Set.of(item.getID()));
     }
 
     @After

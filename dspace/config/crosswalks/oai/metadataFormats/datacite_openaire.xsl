@@ -12,7 +12,9 @@
 
     <!-- TODO implement Required & optional templates -->
     <xsl:template match="/">
-        <odc:oai_datacite>
+        <odc:oai_datacite
+            xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+            xsi:schemaLocation="http://schema.datacite.org/oai/oai-1.1/ http://schema.datacite.org/oai/oai-1.1/oai.xsd">
             <odc:schemaVersion>3.1</odc:schemaVersion>
             <odc:datacentreSymbol></odc:datacentreSymbol>
             <odc:payload>

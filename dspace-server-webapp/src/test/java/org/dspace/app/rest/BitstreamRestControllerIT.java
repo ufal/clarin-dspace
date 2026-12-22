@@ -2151,6 +2151,7 @@ public class BitstreamRestControllerIT extends AbstractControllerIntegrationTest
 
         RequestItem itemRequest = RequestItemBuilder
                 .createRequestItem(context, item, bitstream)
+                .withAcceptRequest(true)
                 .build();
         context.restoreAuthSystemState();
 
@@ -2197,6 +2198,7 @@ public class BitstreamRestControllerIT extends AbstractControllerIntegrationTest
 
         RequestItem itemRequest = RequestItemBuilder
                 .createRequestItem(context, item, bitstream)
+                .withAcceptRequest(true)
                 .build();
         context.restoreAuthSystemState();
 

@@ -19,7 +19,8 @@ import org.flywaydb.core.api.callback.Event;
 
 /**
  * Renames migrations recorded in schema_version under CLARIN-DSpace 7.6 versions to the versions used
- * in this code, before Flyway validates the history. The SQL is the same, so the checksum still matches.
+ * in this code, before Flyway validates or repairs the history. The SQL is the same, so the checksum still
+ * matches. "database info" does not run it, so it only reads.
  */
 public class ClarinMigrationVersionCallback implements Callback {
 
@@ -60,7 +61,7 @@ public class ClarinMigrationVersionCallback implements Callback {
 
     @Override
     public boolean supports(Event event, Context context) {
-        return event == Event.BEFORE_VALIDATE || event == Event.BEFORE_INFO || event == Event.BEFORE_REPAIR;
+        return event == Event.BEFORE_VALIDATE || event == Event.BEFORE_REPAIR;
     }
 
     @Override

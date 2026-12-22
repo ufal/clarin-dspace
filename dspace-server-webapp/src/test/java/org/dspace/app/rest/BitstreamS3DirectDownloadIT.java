@@ -44,6 +44,7 @@ import org.dspace.content.service.BitstreamService;
 import org.dspace.services.ConfigurationService;
 import org.dspace.storage.bitstore.S3BitStoreService;
 import org.dspace.storage.bitstore.S3DirectDownloadServiceImpl;
+import org.dspace.storage.bitstore.SyncBitstreamStorageServiceImpl;
 import org.dspace.storage.bitstore.factory.StorageServiceFactory;
 import org.dspace.storage.bitstore.service.BitstreamStorageService;
 import org.dspace.storage.bitstore.service.S3DirectDownloadService;
@@ -122,7 +123,8 @@ public class BitstreamS3DirectDownloadIT extends AbstractControllerIntegrationTe
 
         getClient().perform(get("/api/core/bitstreams/" + bitstream.getID() + "/content"))
                 .andExpect(status().isFound())
-                .andExpect(header().string(HttpHeaders.LOCATION, PRESIGNED_URL));
+                .andExpect(header().string(HttpHeaders.LOCATION, PRESIGNED_URL))
+                .andExpect(header().doesNotExist(HttpHeaders.CONTENT_LENGTH));
 
         verify(s3DirectDownloadService)
                 .generatePresignedUrl(eq(BUCKET), anyString(), eq(EXPIRATION_SECONDS), eq(FILE_NAME),
@@ -202,7 +204,7 @@ public class BitstreamS3DirectDownloadIT extends AbstractControllerIntegrationTe
     @Test
     public void redirectsToPresignedUrlByHandle() throws Exception {
         when(s3DirectDownloadService.generatePresignedUrl(anyString(), anyString(), anyInt(), anyString(),
-                nullable(String.class)))
+                nullable(String.class), nullable(String.class)))
                 .thenReturn(PRESIGNED_URL);
         originalBundleBitstream();
         String[] handleParts = item.getHandle().split("/");
@@ -210,11 +212,12 @@ public class BitstreamS3DirectDownloadIT extends AbstractControllerIntegrationTe
         getClient().perform(get("/api/core/bitstreams/handle/" + handleParts[0] + "/" + handleParts[1]
                         + "/" + FILE_NAME))
                 .andExpect(status().isFound())
-                .andExpect(header().string(HttpHeaders.LOCATION, PRESIGNED_URL));
+                .andExpect(header().string(HttpHeaders.LOCATION, PRESIGNED_URL))
+                .andExpect(header().doesNotExist(HttpHeaders.CONTENT_LENGTH));
 
         verify(s3DirectDownloadService)
                 .generatePresignedUrl(eq(BUCKET), anyString(), eq(EXPIRATION_SECONDS), eq(FILE_NAME),
-                        eq(ATTACHMENT_DISPOSITION));
+                        eq(ATTACHMENT_DISPOSITION), eq("text/plain"));
     }
 
     @Test
@@ -238,6 +241,19 @@ public class BitstreamS3DirectDownloadIT extends AbstractControllerIntegrationTe
     }
 
     @Test
+    public void streamsFileFromTheLocalAssetstore() throws Exception {
+        Bitstream bitstream = originalBundleBitstream();
+        setStoreNumber(bitstream, 0);
+
+        getClient().perform(get("/api/core/bitstreams/" + bitstream.getID() + "/content"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(FILE_CONTENT));
+        getClient().perform(get("/api/core/bitstreams/handle/" + item.getHandle() + "/" + FILE_NAME))
+                .andExpect(status().isOk())
+                .andExpect(content().string(FILE_CONTENT));
+    }
+
+    @Test
     public void streamsBitstreamOutsideTheOriginalBundle() throws Exception {
         context.turnOffAuthorisationSystem();
         Bitstream bitstream;
@@ -246,6 +262,7 @@ public class BitstreamS3DirectDownloadIT extends AbstractControllerIntegrationTe
                     .withName("process_output.txt")
                     .build();
         }
+        setStoreNumber(bitstream, SyncBitstreamStorageServiceImpl.SYNCHRONIZED_STORES_NUMBER);
         context.restoreAuthSystemState();
 
         getClient(getAuthToken(admin.getEmail(), password))
@@ -263,6 +280,24 @@ public class BitstreamS3DirectDownloadIT extends AbstractControllerIntegrationTe
                 .andExpect(status().isInternalServerError());
     }
 
+    @Test
+    public void saysWhyTheFileIsNotDownloaded() throws Exception {
+        when(s3DirectDownloadService.generatePresignedUrl(anyString(), anyString(), anyInt(), anyString(),
+                nullable(String.class), nullable(String.class)))
+                .thenThrow(new IllegalArgumentException("Requested S3 object does not exist"));
+        Bitstream bitstream = originalBundleBitstream();
+
+        getClient().perform(get("/api/core/bitstreams/" + bitstream.getID() + "/content"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(status().reason("The file could not be downloaded from the storage."));
+        // with the type and the name of the file the client would save the error as the file
+        getClient().perform(get("/api/core/bitstreams/handle/" + item.getHandle() + "/" + FILE_NAME))
+                .andExpect(status().isInternalServerError())
+                .andExpect(status().reason("The file could not be downloaded from the storage."))
+                .andExpect(header().doesNotExist(HttpHeaders.CONTENT_TYPE))
+                .andExpect(header().doesNotExist(HttpHeaders.CONTENT_DISPOSITION));
+    }
+
     private Bitstream originalBundleBitstream() throws Exception {
         context.turnOffAuthorisationSystem();
         Bitstream bitstream;
@@ -272,7 +307,18 @@ public class BitstreamS3DirectDownloadIT extends AbstractControllerIntegrationTe
                     .withMimeType("text/plain")
                     .build();
         }
+        // in both stores: S3 can serve it, and the test can still read it from the local one
+        setStoreNumber(bitstream, SyncBitstreamStorageServiceImpl.SYNCHRONIZED_STORES_NUMBER);
         context.restoreAuthSystemState();
         return bitstream;
+    }
+
+    private void setStoreNumber(Bitstream bitstream, int storeNumber) throws Exception {
+        context.turnOffAuthorisationSystem();
+        Bitstream current = context.reloadEntity(bitstream);
+        current.setStoreNumber(storeNumber);
+        bitstreamService.update(context, current);
+        context.commit();
+        context.restoreAuthSystemState();
     }
 }

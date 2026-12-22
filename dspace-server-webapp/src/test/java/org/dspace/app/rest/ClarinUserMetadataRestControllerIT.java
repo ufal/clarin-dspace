@@ -19,6 +19,7 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
@@ -40,6 +41,10 @@ import java.util.Map;
 import java.util.UUID;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.mail.Address;
+import jakarta.mail.SendFailedException;
+import jakarta.mail.internet.AddressException;
+import jakarta.mail.internet.InternetAddress;
 import org.apache.commons.io.IOUtils;
 import org.dspace.app.requestitem.RequestItem;
 import org.dspace.app.rest.model.ClarinUserMetadataRest;
@@ -709,6 +714,75 @@ public class ClarinUserMetadataRestControllerIT extends AbstractControllerIntegr
         ClarinUserMetadataBuilder.deleteClarinUserMetadata(clarinUserRegistration.getID());
     }
 
+    // The user gets the download link even when the mail server refuses the mail to the administrators
+    @Test
+    public void refusedAdminNotificationDoesNotFailTheRequest() throws Exception {
+        this.prepareEnvironment("SEND_TOKEN,EXTRA_EMAIL", Confirmation.ALLOW_ANONYMOUS);
+        ClarinUserMetadataRest sendToken = new ClarinUserMetadataRest();
+        sendToken.setMetadataKey("SEND_TOKEN");
+        ClarinUserMetadataRest extraEmail = new ClarinUserMetadataRest();
+        extraEmail.setMetadataKey("EXTRA_EMAIL");
+        extraEmail.setMetadataValue("test@test.edu");
+
+        Email userEmail = Mockito.spy(Email.class);
+        doNothing().when(userEmail).send();
+        Email adminEmail = Mockito.spy(Email.class);
+        doThrow(new SendFailedException("Invalid Addresses", null, null, null,
+                new Address[] {new InternetAddress("refused@test.edu")})).when(adminEmail).send();
+        Email otherAdminEmail = Mockito.spy(Email.class);
+        doNothing().when(otherAdminEmail).send();
+        configurationService.setProperty("download.email.cc", "refused@test.edu");
+        configurationService.setProperty("download.email.cc.test_clarin_license", "other@test.edu");
+        try (MockedStatic<Email> emailMock = Mockito.mockStatic(Email.class)) {
+            emailMock.when(() -> Email.getEmail(any())).thenReturn(userEmail, adminEmail, otherAdminEmail);
+
+            getClient().perform(post("/api/core/clarinusermetadata/manage?bitstreamUUID=" + bitstream.getID())
+                            .content(new ObjectMapper().writeValueAsBytes(
+                                    new ClarinUserMetadataRest[] {sendToken, extraEmail}))
+                            .contentType(MediaType.APPLICATION_JSON))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$", is(CHECK_EMAIL_RESPONSE_CONTENT)));
+        }
+        verify(userEmail).send();
+        verify(adminEmail).send();
+        verify(otherAdminEmail).addRecipient("other@test.edu");
+        verify(otherAdminEmail).send();
+    }
+
+    // A wrong address of one administrator does not stop the notice to the next one
+    @Test
+    public void invalidAdminAddressDoesNotStopTheOtherNotices() throws Exception {
+        this.prepareEnvironment("SEND_TOKEN,EXTRA_EMAIL", Confirmation.ALLOW_ANONYMOUS);
+        ClarinUserMetadataRest sendToken = new ClarinUserMetadataRest();
+        sendToken.setMetadataKey("SEND_TOKEN");
+        ClarinUserMetadataRest extraEmail = new ClarinUserMetadataRest();
+        extraEmail.setMetadataKey("EXTRA_EMAIL");
+        extraEmail.setMetadataValue("test@test.edu");
+
+        Email userEmail = Mockito.spy(Email.class);
+        doNothing().when(userEmail).send();
+        Email adminEmail = Mockito.spy(Email.class);
+        doThrow(new AddressException("Illegal address", "refused@test.edu")).when(adminEmail).send();
+        Email otherAdminEmail = Mockito.spy(Email.class);
+        doNothing().when(otherAdminEmail).send();
+        configurationService.setProperty("download.email.cc", "refused@test.edu");
+        configurationService.setProperty("download.email.cc.test_clarin_license", "other@test.edu");
+        try (MockedStatic<Email> emailMock = Mockito.mockStatic(Email.class)) {
+            emailMock.when(() -> Email.getEmail(any())).thenReturn(userEmail, adminEmail, otherAdminEmail);
+
+            getClient().perform(post("/api/core/clarinusermetadata/manage?bitstreamUUID=" + bitstream.getID())
+                            .content(new ObjectMapper().writeValueAsBytes(
+                                    new ClarinUserMetadataRest[] {sendToken, extraEmail}))
+                            .contentType(MediaType.APPLICATION_JSON))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$", is(CHECK_EMAIL_RESPONSE_CONTENT)));
+        }
+        verify(userEmail).send();
+        verify(adminEmail).send();
+        verify(otherAdminEmail).addRecipient("other@test.edu");
+        verify(otherAdminEmail).send();
+    }
+
     @Test
     public void authorizedUserWithMetadata_shouldSendToken() throws Exception {
         this.prepareEnvironment("NAME,ADDRESS", Confirmation.NOT_REQUIRED);
@@ -1325,6 +1399,8 @@ public class ClarinUserMetadataRestControllerIT extends AbstractControllerIntegr
                             IOUtils.toInputStream("content", StandardCharsets.UTF_8))
                     .withName("file.txt")
                     .build();
+            // a new file gets the license of the other files of the item already
+            clarinLicenseResourceMappingService.detachLicenses(context, file);
             ClarinLicenseResourceMapping mapping =
                     ClarinLicenseResourceMappingBuilder.createClarinLicenseResourceMapping(context).build();
             mapping.setLicense(license);

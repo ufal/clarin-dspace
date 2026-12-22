@@ -33,6 +33,7 @@ import org.dspace.app.rest.exception.DSpaceBadRequestException;
 import org.dspace.app.rest.exception.UnprocessableEntityException;
 import org.dspace.app.rest.model.ItemRest;
 import org.dspace.app.rest.utils.ContextUtil;
+import org.dspace.app.statistics.clarin.ClarinFileDownloadLogger;
 import org.dspace.authorize.AuthorizationBitstreamUtils;
 import org.dspace.authorize.AuthorizeException;
 import org.dspace.authorize.service.AuthorizeService;
@@ -158,11 +159,17 @@ public class MetadataBitstreamController {
                 is.close();
                 // Track each downloaded file through the standard DSpace usage-event pipeline
                 // (Solr statistics + the vanilla Matomo MatomoEventListener when matomo.enabled=true),
-                // instead of a CLARIN-specific tracker.
-                eventService.fireEvent(new UsageEvent(UsageEvent.Action.VIEW, request, context, bitstream));
+                // instead of a CLARIN-specific tracker. A resumed download has a Range header and is not counted again.
+                if (StringUtils.isBlank(request.getHeader(HttpHeaders.RANGE))) {
+                    eventService.fireEvent(new UsageEvent(UsageEvent.Action.VIEW, request, context, bitstream));
+                }
             }
         }
         zip.close();
+        // A resumed download has a Range header and is not logged again
+        if (StringUtils.isBlank(request.getHeader(HttpHeaders.RANGE))) {
+            ClarinFileDownloadLogger.logZip(context, item);
+        }
         response.getOutputStream().flush();
     }
 

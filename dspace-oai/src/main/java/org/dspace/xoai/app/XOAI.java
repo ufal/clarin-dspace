@@ -27,6 +27,7 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import javax.xml.stream.XMLStreamException;
 
@@ -97,6 +98,8 @@ public class XOAI {
     @Autowired
     private XOAIItemCacheService xoaiItemCacheService;
     @Autowired
+    private XOAICacheService xoaiCacheService;
+    @Autowired
     private CollectionsService collectionsService;
 
     private final AuthorizeService authorizeService;
@@ -152,6 +155,7 @@ public class XOAI {
 
     public int index() throws DSpaceSolrIndexerException {
         int result = 0;
+        Instant start = Instant.now();
         try {
 
             if (clean) {
@@ -163,22 +167,79 @@ public class XOAI {
                         .addSort("item.lastmodified", ORDER.desc).setRows(1);
 
                 SolrDocumentList results = DSpaceSolrSearch.query(solrServerResolver.getServer(), solrParams);
+                Instant lastImport = getLastImport();
                 if (results.getNumFound() == 0) {
                     System.out.println("There are no indexed documents, using full import.");
                     result = this.indexAll();
+                } else if (lastImport == null) {
+                    // The index can have only the items that changed since the installation
+                    System.out.println("The date of the last import is not known, using full import.");
+                    result = this.indexAll();
                 } else {
-                    result = this.index(((java.util.Date) results.get(0).getFieldValue("item.lastmodified"))
-                                            .toInstant());
+                    Instant newest = ((java.util.Date) results.get(0).getFieldValue("item.lastmodified")).toInstant();
+                    // OAIConsumer updates the index between two imports, so an older change can be missing in it
+                    result = this.index(lastImport.isBefore(newest) ? lastImport : newest);
                 }
 
             }
             solrServerResolver.getServer().commit();
 
             // Set last compilation date
-            xoaiLastCompilationCacheService.put(Instant.now());
+            xoaiLastCompilationCacheService.put(start);
             return result;
         } catch (DSpaceSolrException | SolrServerException | IOException ex) {
             throw new DSpaceSolrIndexerException(ex.getMessage(), ex);
+        }
+    }
+
+    /**
+     * @return the date of the last import, or null when it is not known
+     */
+    private Instant getLastImport() {
+        try {
+            return xoaiLastCompilationCacheService.hasCache() ? xoaiLastCompilationCacheService.get() : null;
+        } catch (IOException ex) {
+            log.warn("Cannot read the date of the last import", ex);
+            return null;
+        }
+    }
+
+    /**
+     * Update the records of these items after a change and forget the stored answers. An item that does not exist
+     * any more or is not in the archive leaves the index, and so does an item whose record cannot be built.
+     *
+     * @param itemIds the items that were added, changed or deleted
+     */
+    public void update(Set<UUID> itemIds) throws SolrServerException, IOException, SQLException {
+        SolrClient server = solrServerResolver.getServer();
+        boolean changed = false;
+        for (UUID id : itemIds) {
+            Item item = itemService.find(context, id);
+            if (item != null && item.getHandle() == null) {
+                // A submission is not in the index
+                continue;
+            }
+            boolean published = item != null && (item.isArchived() || item.isWithdrawn());
+            // The new record depends on the old one, so build it first
+            SolrInputDocument document = published ? tryToIndex(item) : null;
+            server.deleteByQuery("item.id:" + id);
+            if (document != null) {
+                server.add(document);
+            }
+            changed = true;
+        }
+        if (changed) {
+            server.commit();
+            xoaiCacheService.deleteAll();
+        }
+    }
+
+    private SolrInputDocument tryToIndex(Item item) {
+        try {
+            return index(item);
+        } catch (SQLException | IOException | XMLStreamException | WritingXmlException | RuntimeException ex) {
+            log.error("Cannot build the OAI record of the item {}", item.getID(), ex);
+            return null;
         }
     }
 
@@ -389,7 +450,8 @@ public class XOAI {
         Instant now = Instant.now();
         Instant lastChange = null;
         for (Instant d : dates) {
-            if (d.isBefore(now)) {
+            // The item could have been changed right now
+            if (!d.isAfter(now)) {
                 lastChange = d;
             }
         }
@@ -460,11 +522,16 @@ public class XOAI {
             doc.addField("item.submitter", item.getSubmitter().getEmail());
         }
 
+        // An admin can delete the handle of a collection or community, such a one is not an OAI set
         for (Collection col : item.getCollections()) {
-            doc.addField("item.collections", "col_" + col.getHandle().replace("/", "_"));
+            if (col.getHandle() != null) {
+                doc.addField("item.collections", "col_" + col.getHandle().replace("/", "_"));
+            }
         }
         for (Community com : collectionsService.flatParentCommunities(context, item)) {
-            doc.addField("item.communities", "com_" + com.getHandle().replace("/", "_"));
+            if (com.getHandle() != null) {
+                doc.addField("item.communities", "com_" + com.getHandle().replace("/", "_"));
+            }
         }
 
         boolean hasBitstream = false;

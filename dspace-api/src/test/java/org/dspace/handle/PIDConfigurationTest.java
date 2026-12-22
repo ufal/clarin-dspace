@@ -9,6 +9,12 @@ package org.dspace.handle;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.fail;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.endsWith;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 
 import java.lang.reflect.Field;
 import java.sql.SQLException;
@@ -18,6 +24,8 @@ import java.util.UUID;
 import org.dspace.AbstractUnitTest;
 import org.dspace.api.DSpaceApi;
 import org.dspace.authorize.AuthorizeException;
+import org.dspace.authorize.factory.AuthorizeServiceFactory;
+import org.dspace.authorize.service.AuthorizeService;
 import org.dspace.content.Collection;
 import org.dspace.content.Community;
 import org.dspace.content.Item;
@@ -26,12 +34,20 @@ import org.dspace.content.factory.ContentServiceFactory;
 import org.dspace.content.service.CollectionService;
 import org.dspace.content.service.CommunityService;
 import org.dspace.content.service.InstallItemService;
+import org.dspace.content.service.ItemService;
 import org.dspace.content.service.WorkspaceItemService;
+import org.dspace.core.Constants;
+import org.dspace.eperson.Group;
+import org.dspace.eperson.factory.EPersonServiceFactory;
+import org.dspace.eperson.service.GroupService;
 import org.dspace.services.ConfigurationService;
 import org.dspace.services.factory.DSpaceServicesFactory;
 import org.junit.Before;
 import org.junit.Ignore;
 import org.junit.Test;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
+import org.mockito.verification.VerificationMode;
 
 /* Created for LINDAT/CLARIAH-CZ (UFAL) */
 /**
@@ -51,6 +67,9 @@ public class PIDConfigurationTest extends AbstractUnitTest {
 
     private CommunityService communityService = ContentServiceFactory.getInstance().getCommunityService();
     private CollectionService collectionService = ContentServiceFactory.getInstance().getCollectionService();
+    private ItemService itemService = ContentServiceFactory.getInstance().getItemService();
+    private AuthorizeService authorizeService = AuthorizeServiceFactory.getInstance().getAuthorizeService();
+    private GroupService groupService = EPersonServiceFactory.getInstance().getGroupService();
     private InstallItemService installItemService = ContentServiceFactory.getInstance().getInstallItemService();
     private WorkspaceItemService workspaceItemService = ContentServiceFactory.getInstance().getWorkspaceItemService();
 
@@ -127,6 +146,58 @@ public class PIDConfigurationTest extends AbstractUnitTest {
         Map<String, String> configMap = (Map<String, String>) field.get(pidCommunityConfiguration1);
         configMap.put("type", "epic");
         assertEquals("Com2 should still have local type", "local", pidCommunityConfiguration2.getType());
+    }
+
+    @Test
+    public void testEpicGetsTheTitleOfTheArchivedItem() throws Exception {
+        verifyTitleSentToEpic(false, times(1));
+    }
+
+    @Test
+    public void testEpicDoesNotGetTheTitleOfARestrictedItem() throws Exception {
+        context.turnOffAuthorisationSystem();
+        authorizeService.removePoliciesActionFilter(context, col, Constants.DEFAULT_ITEM_READ);
+        authorizeService.addPolicy(context, col, Constants.DEFAULT_ITEM_READ,
+                groupService.findByName(context, Group.ADMIN));
+        context.restoreAuthSystemState();
+        verifyTitleSentToEpic(false, never());
+    }
+
+    @Test
+    public void testEpicDoesNotGetTheNameFromAResearcherProfile() throws Exception {
+        verifyTitleSentToEpic(true, never());
+    }
+
+    private void verifyTitleSentToEpic(boolean isProfile, VerificationMode times) throws Exception {
+        ConfigurationService configurationService = DSpaceServicesFactory.getInstance().getConfigurationService();
+        String[] communityConfigurations = configurationService.getArrayProperty("lr.pid.community.configurations");
+        configurationService.setProperty("identifiers.submission.register", true);
+        configurationService.setProperty("lr.pid.community.configurations", "community=*, prefix=11148, type=epic, " +
+                "canonical_prefix=http://hdl.handle.net/, subprefix=1");
+        PIDConfiguration.getInstance().reloadPidCommunityConfigurations();
+        context.turnOffAuthorisationSystem();
+        try (MockedStatic<PIDService> pidService = Mockito.mockStatic(PIDService.class)) {
+            pidService.when(PIDService::supportsCustomPIDs).thenReturn(true);
+            pidService.when(() -> PIDService.createCustomPID(anyString(), eq("11148"), anyString()))
+                    .thenReturn("11148/1-5");
+            WorkspaceItem workspaceItem = workspaceItemService.create(context, col, true);
+            assertEquals("11148/1-5", workspaceItem.getItem().getHandle());
+            itemService.addMetadata(context, workspaceItem.getItem(), "dc", "title", null, null, "Test title");
+            if (isProfile) {
+                itemService.addMetadata(context, workspaceItem.getItem(), "dspace", "object", "owner", null,
+                        "Doe, Jane");
+            }
+
+            installItemService.installItem(context, workspaceItem);
+
+            pidService.verify(() -> PIDService.modifyPID(eq("11148/1-5"), endsWith("/handle/11148/1-5"),
+                    argThat(fields -> "Test title".equals(fields.get("TITLE")))), times);
+        } finally {
+            context.restoreAuthSystemState();
+            configurationService.setProperty("identifiers.submission.register", false);
+            configurationService.setProperty("lr.pid.community.configurations", communityConfigurations);
+            PIDConfiguration.getInstance().reloadPidCommunityConfigurations();
+        }
     }
 
     @Test

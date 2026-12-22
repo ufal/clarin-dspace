@@ -662,6 +662,9 @@ public class DatabaseUtils {
                 FlywayUpgradeUtils.upgradeFlywayTable(flyway, connection);
             }
 
+            // Validate first, so callbacks that fix the history run before the pending check
+            flyway.validateWithResult();
+
             // Determine pending Database migrations
             MigrationInfo[] pending = flyway.info().pending();
 

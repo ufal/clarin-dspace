@@ -20,6 +20,8 @@ import java.util.MissingResourceException;
 import java.util.UUID;
 
 import jakarta.mail.MessagingException;
+import jakarta.mail.SendFailedException;
+import jakarta.mail.internet.AddressException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang.StringUtils;
@@ -72,6 +74,7 @@ import org.dspace.xmlworkflow.storedcomponents.service.CollectionRoleService;
 import org.dspace.xmlworkflow.storedcomponents.service.PoolTaskService;
 import org.dspace.xmlworkflow.storedcomponents.service.WorkflowItemRoleService;
 import org.dspace.xmlworkflow.storedcomponents.service.XmlWorkflowItemService;
+import org.eclipse.angus.mail.smtp.SMTPSendFailedException;
 import org.springframework.beans.factory.annotation.Autowired;
 
 /**
@@ -203,6 +206,10 @@ public class XmlWorkflowServiceImpl implements XmlWorkflowService {
         try {
             Item myitem = wsi.getItem();
             Collection collection = wsi.getCollection();
+            if (!this.authorizeService.authorizeActionBoolean(context, collection, Constants.ADD)) {
+                throw new AuthorizeException("The current user is not authorized to submit into the collection with " +
+                    "uuid " + collection.getID().toString());
+            }
             Workflow wf = xmlWorkflowFactory.getWorkflow(collection);
 
             XmlWorkflowItem wfi = xmlWorkflowItemService.create(context, myitem, collection);
@@ -259,20 +266,61 @@ public class XmlWorkflowServiceImpl implements XmlWorkflowService {
             // suppress email, and delete key
             noEMail.remove(wfi.getItem().getID());
         } else {
-            Email mail = Email.getEmail(I18nUtil.getEmailFilename(c.getCurrentLocale(), emailTemplate));
-            for (String argument : arguments) {
-                mail.addArgument(argument);
-            }
+            // Everybody gets an own mail, an address the mail server refuses must not stop the mails to the others
+            MessagingException lastException = null;
+            boolean anySent = false;
             for (EPerson anEpa : epa) {
                 String email = anEpa.getEmail();
                 if (email != null && email.contains(";")) {
                     email = email.split(";")[0].trim();
                 }
+                if (StringUtils.isBlank(email)) {
+                    continue;
+                }
+                Email mail = Email.getEmail(I18nUtil.getEmailFilename(c.getCurrentLocale(), emailTemplate));
+                for (String argument : arguments) {
+                    mail.addArgument(argument);
+                }
                 mail.addRecipient(email);
+                try {
+                    mail.send();
+                    anySent = true;
+                } catch (MessagingException e) {
+                    if (!isRefusedAddress(e, email)) {
+                        if (!anySent) {
+                            throw e;
+                        }
+                        log.warn(LogHelper.getHeader(c, "alert_users_on_task_activation",
+                                "the mail server failed, the other mails are not sent, workflow_item_id="
+                                        + wfi.getID()));
+                        break;
+                    }
+                    lastException = e;
+                    log.warn(LogHelper.getHeader(c, "alert_users_on_task_activation",
+                            "the mail server refused the address of eperson_id=" + anEpa.getID()
+                                    + ", workflow_item_id=" + wfi.getID()));
+                }
             }
-
-            mail.send();
+            // The caller hears about the failure only when nobody got the mail
+            if (!anySent && lastException != null) {
+                throw lastException;
+            }
+            if (!anySent && !epa.isEmpty()) {
+                log.warn(LogHelper.getHeader(c, "alert_users_on_task_activation",
+                        "nobody to email has an address, workflow_item_id=" + wfi.getID()));
+            }
         }
+    }
+
+    /**
+     * True when the mail server refused only the address of the recipient, so the mail to the others can still go.
+     */
+    private static boolean isRefusedAddress(MessagingException e, String address) {
+        if (e instanceof AddressException) {
+            return address.equals(((AddressException) e).getRef());
+        }
+        // SMTPSendFailedException means the server refused the sender or the message, not the recipient
+        return e instanceof SendFailedException && !(e instanceof SMTPSendFailedException);
     }
 
     protected void grantSubmitterReadPolicies(Context context, Item item) throws SQLException, AuthorizeException {
@@ -707,6 +755,9 @@ public class XmlWorkflowServiceImpl implements XmlWorkflowService {
             Collection coll = wi.getCollection();
 
             for (EPerson epa : ePeople) {
+                if (StringUtils.isBlank(epa.getEmail())) {
+                    continue;
+                }
                 Locale supportedLocale = I18nUtil.getEPersonLocale(epa);
                 Email email = Email.getEmail(I18nUtil.getEmailFilename(supportedLocale, "flowtask_notify"));
                 email.addArgument(title);
@@ -716,7 +767,16 @@ public class XmlWorkflowServiceImpl implements XmlWorkflowService {
                 email.addArgument(message);
                 email.addArgument(action);
                 email.addRecipient(epa.getEmail());
-                email.send();
+                try {
+                    email.send();
+                } catch (MessagingException e) {
+                    if (!isRefusedAddress(e, epa.getEmail())) {
+                        throw e;
+                    }
+                    log.warn(LogHelper.getHeader(c, "notifyOfCuration",
+                            "the mail server refused the address of eperson_id=" + epa.getID()
+                                    + ", workflow_item_id=" + wi.getID()));
+                }
             }
         } catch (MessagingException e) {
             log.warn(LogHelper.getHeader(c, "notifyOfCuration",

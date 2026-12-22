@@ -10,10 +10,12 @@ package org.dspace.app.rest;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -31,6 +33,7 @@ import java.util.Set;
 
 import org.apache.commons.io.IOUtils;
 import org.dspace.app.requestitem.RequestItem;
+import org.dspace.app.requestitem.service.RequestItemService;
 import org.dspace.app.rest.test.AbstractControllerIntegrationTest;
 import org.dspace.app.rest.utils.BitstreamResource;
 import org.dspace.app.rest.utils.BitstreamResourceAccessByToken;
@@ -54,6 +57,7 @@ import org.dspace.content.clarin.ClarinLicense;
 import org.dspace.content.clarin.ClarinLicenseLabel;
 import org.dspace.content.clarin.ClarinLicenseResourceMapping;
 import org.dspace.content.clarin.ClarinLicenseResourceUserAllowance;
+import org.dspace.content.service.BitstreamFormatService;
 import org.dspace.content.service.clarin.ClarinLicenseLabelService;
 import org.dspace.content.service.clarin.ClarinLicenseResourceMappingService;
 import org.dspace.content.service.clarin.ClarinLicenseService;
@@ -63,6 +67,7 @@ import org.dspace.services.ConfigurationService;
 import org.junit.Before;
 import org.junit.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.MediaType;
 
 /**
  * Request-a-copy access tokens on {@code GET /api/core/bitstreams/{uuid}/content}.
@@ -92,6 +97,10 @@ public class ClarinBitstreamAccessTokenGateIT extends AbstractControllerIntegrat
     private ClarinLicenseResourceMappingService clarinLicenseResourceMappingService;
     @Autowired
     private ConfigurationService configurationService;
+    @Autowired
+    private RequestItemService requestItemService;
+    @Autowired
+    private BitstreamFormatService bitstreamFormatService;
 
     private Collection collection;
     private Group readerGroup;
@@ -191,6 +200,40 @@ public class ClarinBitstreamAccessTokenGateIT extends AbstractControllerIntegrat
         getClient(nonSubmitterToken).perform(get(String.format(CONTENT_URL, licensedBitstream.getID()))
                         .param("accessToken", request.getAccess_token()))
                 .andExpect(status().isForbidden());
+
+        RequestItemBuilder.deleteRequestItem(request.getToken());
+    }
+
+    /**
+     * A copy of a bitstream with a CLARIN licence is sent as a link, also when the settings ask for attachments
+     * and when the request was made without an access token. A bitstream without a licence follows the settings.
+     */
+    @Test
+    public void grantedCopyOfALicensedBitstreamIsSentAsALink() throws Exception {
+        configurationService.setProperty("request.item.grant.link", false);
+
+        assertNotNull(grantRequestWithoutAccessToken(licensedBitstream, false).getAccess_token());
+        assertNotNull(grantRequestWithoutAccessToken(null, true).getAccess_token());
+        assertNull(grantRequestWithoutAccessToken(openBitstream, false).getAccess_token());
+    }
+
+    /**
+     * A token for all files opens the files of the item, but not the deposit licence, which has an internal format.
+     */
+    @Test
+    public void allFilesAccessTokenDoesNotOpenTheDepositLicence() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Bitstream depositLicence = createRestrictedBitstream(item, "license.txt", "deposit licence");
+        depositLicence.setFormat(context, bitstreamFormatService.findByShortDescription(context, "License"));
+        context.restoreAuthSystemState();
+        RequestItem request = acceptedAllFilesRequestFor(item, ALL_FILES_TOKEN);
+
+        getClient().perform(get(String.format(CONTENT_URL, openBitstream.getID()))
+                        .param("accessToken", ALL_FILES_TOKEN))
+                .andExpect(status().isOk());
+        getClient().perform(get(String.format(CONTENT_URL, depositLicence.getID()))
+                        .param("accessToken", ALL_FILES_TOKEN))
+                .andExpect(status().isUnauthorized());
 
         RequestItemBuilder.deleteRequestItem(request.getToken());
     }
@@ -662,6 +705,48 @@ public class ClarinBitstreamAccessTokenGateIT extends AbstractControllerIntegrat
     }
 
     /**
+     * A token for all files opens the files of the ORIGINAL bundle, the files that an attachment has.
+     */
+    @Test
+    public void allFilesAccessTokenOpensOnlyTheOriginalBundle() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Bitstream preservedFile;
+        try (InputStream is = new ByteArrayInputStream("preserved".getBytes(StandardCharsets.UTF_8))) {
+            preservedFile = BitstreamBuilder.createBitstream(context, item, is, "PRESERVATION")
+                    .withName("preserved.txt").withMimeType("text/plain").withReaderGroup(readerGroup).build();
+        }
+        context.restoreAuthSystemState();
+        RequestItem request = acceptedAllFilesRequestFor(item, ALL_FILES_TOKEN);
+
+        getClient().perform(get(String.format(CONTENT_URL, openBitstream.getID()))
+                        .param("accessToken", ALL_FILES_TOKEN))
+                .andExpect(status().isOk());
+        getClient().perform(get(String.format(CONTENT_URL, preservedFile.getID()))
+                        .param("accessToken", ALL_FILES_TOKEN))
+                .andExpect(status().isUnauthorized());
+
+        RequestItemBuilder.deleteRequestItem(request.getToken());
+    }
+
+    /**
+     * Approves a request that has no access token, as the approver does on the grant page.
+     */
+    private RequestItem grantRequestWithoutAccessToken(Bitstream bitstream, boolean allFiles) throws Exception {
+        RequestItem request = RequestItemBuilder.createRequestItem(context, item, bitstream)
+                .withAllFiles(allFiles)
+                .build();
+        request.setAccess_token(null);
+        requestItemService.update(context, request);
+        context.commit();
+
+        getClient().perform(put("/api/tools/itemrequests/" + request.getToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"acceptRequest\": true, \"subject\": \"Granted\", \"suggestOpenAccess\": false}"))
+                .andExpect(status().isOk());
+        return context.reloadEntity(request);
+    }
+
+    /**
      * Mints an accepted, unexpired request-a-copy access token for one bitstream.
      */
     private RequestItem acceptedRequestFor(Bitstream bitstream) throws Exception {
@@ -699,6 +784,8 @@ public class ClarinBitstreamAccessTokenGateIT extends AbstractControllerIntegrat
      */
     private void attachTheLicence(Bitstream bitstream) throws Exception {
         context.turnOffAuthorisationSystem();
+        // a new file gets the license of the other files of the item already
+        clarinLicenseResourceMappingService.detachLicenses(context, bitstream);
         clarinLicenseResourceMappingService.attachLicense(context, clarinLicense, bitstream);
         context.restoreAuthSystemState();
         bitstreamsWithLicence.add(bitstream);

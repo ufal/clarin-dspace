@@ -32,6 +32,7 @@ import org.dspace.app.rest.security.ClarinBitstreamAccessTokenSecurityBean;
 import org.dspace.app.rest.utils.ContextUtil;
 import org.dspace.app.rest.utils.HttpHeadersInitializer;
 import org.dspace.app.rest.utils.Utils;
+import org.dspace.app.statistics.clarin.ClarinFileDownloadLogger;
 import org.dspace.authorize.AuthorizeException;
 import org.dspace.content.Bitstream;
 import org.dspace.content.BitstreamFormat;
@@ -182,6 +183,7 @@ public class BitstreamRestController {
                     request,
                     context,
                     bit));
+            ClarinFileDownloadLogger.logFile(context, bit);
         }
 
         // Begin actual bitstream delivery
@@ -192,7 +194,7 @@ public class BitstreamRestController {
 
             // Only ORIGINAL bundle files are redirected; a redirect breaks bundles the UI reads back itself.
             // Resolved here because reading the bundles needs the context, closed further down.
-            boolean redirectToS3 = s3DirectDownloadEnabled() && bit.getBundles().stream()
+            boolean redirectToS3 = isS3DirectDownload(bit) && bit.getBundles().stream()
                     .anyMatch(bundle -> CONTENT_BUNDLE_NAME.equals(bundle.getName()));
 
 
@@ -250,7 +252,7 @@ public class BitstreamRestController {
                 HttpHeaders httpHeaders = httpHeadersInitializer.initialiseHeaders();
 
                 if (redirectToS3) {
-                    return redirectToS3DownloadUrl(httpHeaders, name, bit.getInternalId());
+                    return redirectToS3DownloadUrl(httpHeaders, name, bit.getInternalId(), response);
                 }
 
                 if (RequestMethod.HEAD.name().equals(request.getMethod())) {
@@ -270,13 +272,16 @@ public class BitstreamRestController {
         return null;
     }
 
-    private boolean s3DirectDownloadEnabled() {
-        return configurationService.getBooleanProperty("s3.download.direct.enabled")
+    private boolean isS3DirectDownload(Bitstream bitstream) {
+        // store 0 is the local assetstore, S3 does not have its files
+        return bitstream.getStoreNumber() != 0
+                && configurationService.getBooleanProperty("s3.download.direct.enabled")
                 && configurationService.getBooleanProperty("assetstore.s3.enabled");
     }
 
     /** Answer with a 302 to a presigned S3 URL instead of streaming the file through this backend. */
-    private ResponseEntity redirectToS3DownloadUrl(HttpHeaders httpHeaders, String bitName, String bitInternalId) {
+    private ResponseEntity redirectToS3DownloadUrl(HttpHeaders httpHeaders, String bitName, String bitInternalId,
+                                                   HttpServletResponse response) throws IOException {
         try {
             String bucket = configurationService.getProperty("assetstore.s3.bucketName", "");
             if (StringUtils.isBlank(bucket)) {
@@ -301,10 +306,14 @@ public class BitstreamRestController {
             }
 
             httpHeaders.setLocation(URI.create(presignedUrl));
+            // The redirect has no body. With the length of the file here the client waits for one.
+            httpHeaders.remove(HttpHeaders.CONTENT_LENGTH);
             return ResponseEntity.status(HttpStatus.FOUND).headers(httpHeaders).build();
         } catch (Exception e) {
-            throw new IllegalStateException(
-                    "Error generating S3 presigned URL for bitstream: " + bitInternalId, e);
+            log.error("Error generating S3 presigned URL for bitstream: {}", bitInternalId, e);
+            response.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
+                    "The file could not be downloaded from the storage.");
+            return null;
         }
     }
 
@@ -401,12 +410,13 @@ public class BitstreamRestController {
      * @param request  The request object
      * @return The wrapped resource containing the bitstream which in turn contains the bitstream format
      * @throws SQLException       If something goes wrong in the database
+     * @throws AuthorizeException If the user is not allowed to change the bitstream
      */
     @RequestMapping(method = PUT, consumes = {"text/uri-list"}, value = "format")
     @PreAuthorize("hasPermission(#uuid, 'BITSTREAM','WRITE')")
     @PostAuthorize("returnObject != null")
     public BitstreamResource updateBitstreamFormat(@PathVariable UUID uuid,
-                                                   HttpServletRequest request) throws SQLException {
+                                                   HttpServletRequest request) throws SQLException, AuthorizeException {
 
         Context context = obtainContext(request);
 
@@ -426,6 +436,7 @@ public class BitstreamRestController {
         }
 
         bitstream.setFormat(context, bitstreamFormat);
+        bitstreamService.update(context, bitstream);
 
         context.commit();
 

@@ -20,8 +20,10 @@ import org.dspace.content.Item;
 import org.dspace.content.MetadataSchemaEnum;
 import org.dspace.content.Relationship;
 import org.dspace.content.WorkspaceItem;
+import org.dspace.content.clarin.ClarinLicense;
 import org.dspace.content.service.RelationshipService;
 import org.dspace.content.service.WorkspaceItemService;
+import org.dspace.content.service.clarin.ClarinLicenseService;
 import org.dspace.core.Constants;
 import org.dspace.core.Context;
 import org.dspace.event.Event;
@@ -54,6 +56,8 @@ public class DefaultItemVersionProvider extends AbstractVersionProvider implemen
     protected IdentifierService identifierService;
     @Autowired(required = true)
     protected RelationshipService relationshipService;
+    @Autowired(required = true)
+    protected ClarinLicenseService clarinLicenseService;
 
     @Override
     public Item createNewItemAndAddItInWorkspace(Context context, Item nativeItem) {
@@ -117,6 +121,18 @@ public class DefaultItemVersionProvider extends AbstractVersionProvider implemen
     public Item updateItemState(Context c, Item itemNew, Item previousItem) {
         try {
             copyMetadata(c, itemNew, previousItem);
+            // The new files get the license which is named in the metadata, so write there the current one
+            ClarinLicense clarinLicense = clarinLicenseService.findByItem(c, previousItem);
+            if (clarinLicense == null) {
+                // the files have different licenses, so the new version gets the strictest one
+                clarinLicense = clarinLicenseService.findStrictestFileLicense(c, previousItem);
+            }
+            if (clarinLicense != null) {
+                itemService.clearMetadata(c, itemNew, "dc", "rights", null, Item.ANY);
+                itemService.clearMetadata(c, itemNew, "dc", "rights", "uri", Item.ANY);
+                itemService.clearMetadata(c, itemNew, "dc", "rights", "label", Item.ANY);
+                clarinLicenseService.addLicenseMetadataToItem(c, clarinLicense, itemNew);
+            }
             copyRelationships(c, itemNew, previousItem);
             createBundlesAndAddBitstreams(c, itemNew, previousItem);
             try {

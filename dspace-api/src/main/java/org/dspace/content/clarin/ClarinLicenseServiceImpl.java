@@ -8,10 +8,18 @@
 package org.dspace.content.clarin;
 
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
 
 import org.apache.commons.collections4.CollectionUtils;
+import org.dspace.authorize.AuthorizationBitstreamUtils;
 import org.dspace.authorize.AuthorizeException;
 import org.dspace.authorize.service.AuthorizeService;
 import org.dspace.content.Bitstream;
@@ -49,9 +57,6 @@ public class ClarinLicenseServiceImpl implements ClarinLicenseService {
 
     @Autowired
     ItemService itemService;
-
-    @Autowired
-    ClarinLicenseService clarinLicenseService;
 
     @Autowired
     ClarinLicenseResourceMappingService clarinLicenseResourceMappingService;
@@ -103,25 +108,63 @@ public class ClarinLicenseServiceImpl implements ClarinLicenseService {
     }
 
     @Override
+    public ClarinLicense findByItem(Context context, Item item) throws SQLException {
+        List<MetadataValue> dcRights =
+                itemService.getMetadata(item, "dc", "rights", null, Item.ANY);
+        List<MetadataValue> dcRightsUri =
+                itemService.getMetadata(item, "dc", "rights", "uri", Item.ANY);
+
+        if (dcRights.size() != dcRightsUri.size()) {
+            log.warn("The item {} has different length of dc_rights and dc_rights_uri", item.getID());
+        }
+        ClarinLicense namedLicense =
+                dcRights.isEmpty() ? null : this.findByName(context, dcRights.get(0).getValue());
+        if (Objects.nonNull(namedLicense) && dcRights.size() == 1 && dcRightsUri.size() == 1
+                && Objects.equals(namedLicense.getDefinition(), dcRightsUri.get(0).getValue())) {
+            return namedLicense;
+        }
+
+        // the metadata are wrong or the license was renamed, so the license of the files is used first
+        Map<Integer, ClarinLicense> licenses = new HashMap<>();
+        for (ClarinLicenseResourceMapping mapping : this.findLicenseMappings(context, item)) {
+            if (Objects.nonNull(mapping.getLicense())) {
+                licenses.put(mapping.getLicense().getID(), mapping.getLicense());
+            }
+        }
+        if (licenses.isEmpty() && Objects.nonNull(namedLicense)) {
+            return namedLicense;
+        }
+        if (licenses.isEmpty() && !dcRightsUri.isEmpty()) {
+            Set<String> links = dcRightsUri.stream().map(MetadataValue::getValue).collect(Collectors.toSet());
+            for (ClarinLicense clarinLicense : clarinLicenseDAO.findAll(context, ClarinLicense.class)) {
+                if (links.contains(clarinLicense.getDefinition())) {
+                    licenses.put(clarinLicense.getID(), clarinLicense);
+                }
+            }
+        }
+        return licenses.size() == 1 ? licenses.values().iterator().next() : null;
+    }
+
+    @Override
     public void addLicenseMetadataToItem(Context context, ClarinLicense clarinLicense, Item item) throws SQLException {
         if (Objects.isNull(clarinLicense) || Objects.isNull(item)) {
             log.error("Cannot add clarin license to the item metadata because the Item or the CLARIN License is null.");
         }
         if (Objects.isNull(clarinLicense.getDefinition()) ||
-                Objects.isNull(clarinLicense.getNonExtendedClarinLicenseLabel()) ||
                 Objects.isNull(clarinLicense.getName())) {
             log.error("Cannot add clarin license to the item metadata because one of the necessary clairn license" +
                     "attribute is null: " +
-                    "nonExtendedClarinLicenseLabel: " + clarinLicense.getNonExtendedClarinLicenseLabel() +
-                    ", name: " + clarinLicense.getName() +
+                    "name: " + clarinLicense.getName() +
                     ", definition: " + clarinLicense.getDefinition());
         }
         itemService.addMetadata(context, item, "dc", "rights", "uri", Item.ANY,
                 clarinLicense.getDefinition());
         itemService.addMetadata(context, item, "dc", "rights", null, Item.ANY,
                 clarinLicense.getName());
-        itemService.addMetadata(context, item, "dc", "rights", "label", Item.ANY,
-                clarinLicense.getNonExtendedClarinLicenseLabel().getLabel());
+        if (Objects.nonNull(clarinLicense.getNonExtendedClarinLicenseLabel())) {
+            itemService.addMetadata(context, item, "dc", "rights", "label", Item.ANY,
+                    clarinLicense.getNonExtendedClarinLicenseLabel().getLabel());
+        }
     }
 
     @Override
@@ -130,6 +173,29 @@ public class ClarinLicenseServiceImpl implements ClarinLicenseService {
         itemService.clearMetadata(context, item,"dc", "rights", "uri", Item.ANY);
         itemService.clearMetadata(context, item, "dc", "rights", null, Item.ANY);
         itemService.clearMetadata(context, item, "dc", "rights", "label", Item.ANY);
+    }
+
+    @Override
+    public ClarinLicense findStrictestFileLicense(Context context, Item item) throws SQLException {
+        Map<UUID, ClarinLicense> licenses = new HashMap<>();
+        for (ClarinLicenseResourceMapping mapping : this.findLicenseMappings(context, item)) {
+            if (Objects.nonNull(mapping.getLicense())) {
+                licenses.putIfAbsent(mapping.getBitstream().getID(), mapping.getLicense());
+            }
+        }
+        // in the order of the files, as the download check takes it
+        ClarinLicense strictest = null;
+        for (Bundle bundle : item.getBundles(Constants.CONTENT_BUNDLE_NAME)) {
+            for (Bitstream bitstream : bundle.getBitstreams()) {
+                ClarinLicense license = licenses.get(bitstream.getID());
+                if (Objects.nonNull(license) && (Objects.isNull(strictest)
+                        || AuthorizationBitstreamUtils.strictnessRank(license.getConfirmation())
+                        > AuthorizationBitstreamUtils.strictnessRank(strictest.getConfirmation()))) {
+                    strictest = license;
+                }
+            }
+        }
+        return strictest;
     }
 
     @Override
@@ -143,35 +209,28 @@ public class ClarinLicenseServiceImpl implements ClarinLicenseService {
                 return;
             }
 
-            List<MetadataValue> dcRights =
-                    itemService.getMetadata(item, "dc", "rights", null, Item.ANY);
-            List<MetadataValue> dcRightsUri =
-                    itemService.getMetadata(item, "dc", "rights", "uri", Item.ANY);
-
-            String licenseName = null;
-            // If the item bitstreams has license
-            if (CollectionUtils.isNotEmpty(dcRights)) {
-                if ( dcRights.size() != dcRightsUri.size() ) {
-                    log.warn( String.format("Harvested bitstream [%s / %s] has different length of " +
-                            "dc_rights and dc_rights_uri", bitstream.getName(), bitstream.getHandle()));
-                    licenseName = "unknown";
-                } else {
-                    licenseName = Objects.requireNonNull(dcRights.get(0)).getValue();
-                }
-            }
-
-            ClarinLicense clarinLicense = this.clarinLicenseService.findByName(context, licenseName);
-            // The item bitstreams doesn't have the license
+            List<MetadataValue> rights = itemService.getMetadata(item, "dc", "rights", Item.ANY, Item.ANY);
+            ClarinLicense clarinLicense = CollectionUtils.isEmpty(rights) ? null : this.findByItem(context, item);
             if (Objects.isNull(clarinLicense)) {
-                log.info("Cannot find clarin license with name: " + licenseName);
+                // the license of the item is not known, so the new file gets the strictest license of the other files
+                ClarinLicense strictest = this.findStrictestFileLicense(context, item);
+                if (Objects.nonNull(strictest) && CollectionUtils.isEmpty(
+                        clarinLicenseResourceMappingService.findByBitstreamUUID(context, bitstream.getID()))) {
+                    this.clarinLicenseResourceMappingService.attachLicense(context, strictest, bitstream);
+                }
                 return;
             }
 
             // The item bitstreams has the license -> detach old license and attach the new license
+            Set<UUID> licensedBitstreams = this.findBitstreamsWithLicense(context, item, clarinLicense);
             List<Bundle> bundles = item.getBundles(Constants.CONTENT_BUNDLE_NAME);
             for (Bundle clarinBundle : bundles) {
                 List<Bitstream> bitstreamList = clarinBundle.getBitstreams();
                 for (Bitstream bundleBitstream : bitstreamList) {
+                    // the agreements of the users are deleted together with the mapping, so keep a correct one
+                    if (licensedBitstreams.contains(bundleBitstream.getID())) {
+                        continue;
+                    }
                     // in case bitstream ID exists in license table for some reason .. just remove it
                     this.clarinLicenseResourceMappingService.detachLicenses(context, bundleBitstream);
                     // add the license to bitstream
@@ -185,6 +244,30 @@ public class ClarinLicenseServiceImpl implements ClarinLicenseService {
             log.error("Something went wrong in the maintenance of clarin license in the bitstream bundle: "
                     + e.getMessage());
         }
+    }
+
+    private List<ClarinLicenseResourceMapping> findLicenseMappings(Context context, Item item) throws SQLException {
+        List<UUID> bitstreamIDs = new ArrayList<>();
+        for (Bundle bundle : item.getBundles(Constants.CONTENT_BUNDLE_NAME)) {
+            bundle.getBitstreams().forEach(bitstream -> bitstreamIDs.add(bitstream.getID()));
+        }
+        return clarinLicenseResourceMappingService.findByBitstreamUUIDs(context, bitstreamIDs);
+    }
+
+    /**
+     * The files of the item whose only license is the given one.
+     */
+    private Set<UUID> findBitstreamsWithLicense(Context context, Item item, ClarinLicense clarinLicense)
+            throws SQLException {
+        Set<UUID> withLicense = new HashSet<>();
+        Set<UUID> withOtherLicense = new HashSet<>();
+        for (ClarinLicenseResourceMapping mapping : this.findLicenseMappings(context, item)) {
+            ClarinLicense mappedLicense = mapping.getLicense();
+            boolean isSame = mappedLicense != null && mappedLicense.getID().equals(clarinLicense.getID());
+            (isSame ? withLicense : withOtherLicense).add(mapping.getBitstream().getID());
+        }
+        withLicense.removeAll(withOtherLicense);
+        return withLicense;
     }
 
     @Override

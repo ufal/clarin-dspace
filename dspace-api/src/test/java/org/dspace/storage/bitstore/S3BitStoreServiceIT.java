@@ -21,6 +21,9 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.spy;
 
 import java.io.File;
 import java.io.IOException;
@@ -47,9 +50,11 @@ import org.dspace.builder.ItemBuilder;
 import org.dspace.content.Bitstream;
 import org.dspace.content.Collection;
 import org.dspace.content.Item;
+import org.dspace.content.factory.ContentServiceFactory;
 import org.dspace.core.Utils;
 import org.dspace.services.ConfigurationService;
 import org.dspace.services.factory.DSpaceServicesFactory;
+import org.dspace.storage.bitstore.factory.StorageServiceFactory;
 import org.hamcrest.Matcher;
 import org.hamcrest.Matchers;
 import org.junit.AfterClass;
@@ -73,6 +78,8 @@ public class S3BitStoreServiceIT extends AbstractIntegrationTestWithDatabase {
     private static S3AsyncClient s3AsyncClient;
 
     private static final String DEFAULT_BUCKET_NAME = "dspace-asset-localhost";
+
+    private static final int TEST_STORE_NUMBER = 9;
 
     private S3BitStoreService s3BitStoreService;
 
@@ -405,6 +412,58 @@ public class S3BitStoreServiceIT extends AbstractIntegrationTestWithDatabase {
         assertFalse(s3BitStoreService.isInitialized());
         assertFalse(s3BitStoreService.isEnabled());
         configurationService.setProperty("assetstore.s3.enabled", assetstores3enabledOldValue);
+    }
+
+    @Test
+    public void filePreviewDeletesItsTemporaryCopy() throws Exception {
+        s3BitStoreService.init();
+        BitstreamStorageServiceImpl storageService =
+            (BitstreamStorageServiceImpl) StorageServiceFactory.getInstance().getBitstreamStorageService();
+        List<File> copies = new ArrayList<>();
+        S3BitStoreService store = spy(s3BitStoreService);
+        doAnswer(call -> {
+            File copy = (File) call.callRealMethod();
+            copies.add(copy);
+            return copy;
+        }).when(store).getFile(any());
+        storageService.getStores().put(TEST_STORE_NUMBER, store);
+        try {
+            context.turnOffAuthorisationSystem();
+            Bitstream bitstream = createTextBitstream("Test bitstream content");
+            s3BitStoreService.put(bitstream, toInputStream("Test bitstream content"));
+            bitstream.setStoreNumber(TEST_STORE_NUMBER);
+
+            assertThat(previewText(bitstream), startsWith("Test bitstream content"));
+
+            assertEquals(1, copies.size());
+            assertFalse(copies.get(0).exists());
+        } finally {
+            context.restoreAuthSystemState();
+            storageService.getStores().remove(TEST_STORE_NUMBER);
+        }
+    }
+
+    @Test
+    public void filePreviewKeepsTheFileOfTheLocalStore() throws Exception {
+        context.turnOffAuthorisationSystem();
+        Bitstream bitstream = createTextBitstream("Test bitstream content");
+
+        previewText(bitstream);
+
+        assertThat(previewText(bitstream), startsWith("Test bitstream content"));
+        context.restoreAuthSystemState();
+    }
+
+    private String previewText(Bitstream bitstream) throws Exception {
+        return ContentServiceFactory.getInstance().getPreviewContentService()
+            .getFilePreviewContent(context, bitstream).get(0).content;
+    }
+
+    private Bitstream createTextBitstream(String content) throws Exception {
+        return BitstreamBuilder.createBitstream(context, createItem(), toInputStream(content))
+            .withName("file.txt")
+            .withMimeType("text/plain")
+            .build();
     }
 
     private byte[] generateChecksum(String algorithm, String content) {

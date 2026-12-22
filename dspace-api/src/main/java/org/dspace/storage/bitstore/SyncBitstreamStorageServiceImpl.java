@@ -20,8 +20,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 
 /**
  * Bitstream storage for the CLARIN synchronized assetstore: with
- * {@code sync.storage.service.enabled} on, every new bitstream is written to the incoming store and
- * mirrored into the local assetstore by {@link SyncS3BitStoreService}. Such a bitstream belongs to
+ * {@code sync.storage.service.enabled} on, every new bitstream of a {@link SyncS3BitStoreService} is
+ * written to that store and mirrored into the local assetstore. Such a bitstream belongs to
  * two stores at once, so its row records {@link #SYNCHRONIZED_STORES_NUMBER} instead of a real store
  * key and reads are routed back to the incoming store.
  *
@@ -51,30 +51,29 @@ public class SyncBitstreamStorageServiceImpl extends BitstreamStorageServiceImpl
     public void afterPropertiesSet() throws Exception {
         super.afterPropertiesSet();
         this.syncEnabled = configurationService.getBooleanProperty("sync.storage.service.enabled", false);
-        if (syncEnabled && !incomingStoreMirrors()) {
-            log.error("sync.storage.service.enabled is on, but the incoming store {} does not mirror into the "
-                    + "local assetstore: new bitstreams will be recorded as synchronized ({}) without a second "
-                    + "copy ever being written, and the checksum checker will find nothing to compare. Point "
-                    + "assetstore.index.primary at a SyncS3BitStoreService with assetstore.s3.enabled = true, or "
-                    + "turn sync.storage.service.enabled off.", getIncoming(), SYNCHRONIZED_STORES_NUMBER);
+        if (syncEnabled && !mirrors(getIncoming())) {
+            log.warn("sync.storage.service.enabled is on, but the incoming store {} does not mirror into the "
+                    + "local assetstore: new bitstreams will have only one copy, and the checksum checker will "
+                    + "find nothing to compare. Point assetstore.index.primary at a SyncS3BitStoreService with "
+                    + "assetstore.s3.enabled = true, or turn sync.storage.service.enabled off.", getIncoming());
         }
     }
 
     /**
-     * Can the incoming store actually write the second copy this service assumes exists? Only
-     * {@link SyncS3BitStoreService} mirrors, and only while its own flag is on.
+     * Can this store actually write the second copy? Only {@link SyncS3BitStoreService} mirrors, and only
+     * while its own flag is on.
      *
-     * @return true when a bitstream written to the incoming store also lands in the local assetstore
+     * @param storeNumber the store to look at
+     * @return true when a bitstream written to this store also lands in the local assetstore
      */
-    private boolean incomingStoreMirrors() {
-        BitStoreService incomingStore = getStores().get(getIncoming());
-        return incomingStore instanceof SyncS3BitStoreService
-                && ((SyncS3BitStoreService) incomingStore).isSyncEnabled();
+    private boolean mirrors(int storeNumber) {
+        BitStoreService store = getStores().get(storeNumber);
+        return store instanceof SyncS3BitStoreService && ((SyncS3BitStoreService) store).isSyncEnabled();
     }
 
     @Override
     protected int recordedStoreNumber(int writtenStoreNumber) {
-        return syncEnabled ? SYNCHRONIZED_STORES_NUMBER : writtenStoreNumber;
+        return syncEnabled && mirrors(writtenStoreNumber) ? SYNCHRONIZED_STORES_NUMBER : writtenStoreNumber;
     }
 
     @Override

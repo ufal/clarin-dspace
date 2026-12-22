@@ -67,6 +67,7 @@ public class PIDServiceEPICv2 extends AbstractPIDService {
 
         URL url = new URL(PIDServiceURL + PID);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setConnectTimeout(10_000);
         conn.setDoOutput(true);
         conn.setRequestMethod(method.toString());
         conn.setRequestProperty("Content-Type", "application/json");
@@ -77,6 +78,10 @@ public class PIDServiceEPICv2 extends AbstractPIDService {
         if (Objects.nonNull(headers)) {
             for (Map.Entry<String, String> header : headers.entrySet()) {
                 conn.setRequestProperty(header.getKey(), header.getValue());
+            }
+            if (headers.containsKey("If-Match")) {
+                // An item that is being archived must not wait forever, and this change can be repeated
+                conn.setReadTimeout(60_000);
             }
         }
 

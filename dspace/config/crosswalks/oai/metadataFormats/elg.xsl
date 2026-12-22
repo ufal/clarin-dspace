@@ -867,9 +867,13 @@ elg.xml:62: element typeOfVideoContent: Schemas validity error : Element '{http:
         </ms:LexicalConceptualResource>
     </xsl:template>
 
+    <!-- ELG accepts only a whole date. A year or a month is its first day, the same as elsewhere in DSpace. -->
     <xsl:template name="formatDate">
         <xsl:param name="date"/>
-        <xsl:value-of select="tokenize($date, 'T')[1]"/>
+        <xsl:variable name="day" select="tokenize($date, 'T')[1]"/>
+        <xsl:value-of select="$day"/>
+        <xsl:if test="matches($day, '^\d{4}$')">-01-01</xsl:if>
+        <xsl:if test="matches($day, '^\d{4}-\d{2}$')">-01</xsl:if>
     </xsl:template>
 
     <xsl:template name="Sizes">

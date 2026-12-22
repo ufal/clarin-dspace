@@ -11,7 +11,7 @@
 ##  {6} URL of the requested Item including the secure access token
 ##  {7} expiration date of the granted access (timestamp, formatted in requestitem.cfg)
 
-#set($subject = 'Request for Copy of Restricted Document is Granted')
+#set($subject = "${config.get('dspace.shortname')}: Request for Copy of Restricted Document is Granted")
 Dear ${params[0]}:
 
 Your request for a copy of the file(s) from the below document has been approved.  The following link will grant access to the files you requested.
@@ -20,15 +20,11 @@ Secure link: ${params[6]}
 
     ${params[2]}
     ${params[1]}
-
 #if( $params[7] )
-
 
 Your access will last until ${params[7]}.
 #end
 #if( $params[5] )
-
-
 
 An additional message from the approver follows:
 
@@ -36,4 +32,4 @@ ${params[5]}
 #end
 
 Best regards,
-The ${config.get('dspace.name')} Team
+The ${config.get('dspace.shortname')} Team

@@ -313,6 +313,15 @@ public class RequestItemRepository
             requestItemService.setAccessExpiry(ri, accessPeriod.asText());
         }
 
+        // A request made before its files had to be sent as a link has no access token yet
+        if (ri.isAccept_request()) {
+            try {
+                requestItemService.addAccessTokenIfSentAsLink(context, ri);
+            } catch (SQLException e) {
+                throw new RuntimeException("Cannot find out how to send the requested files", e);
+            }
+        }
+
         JsonNode responseSubjectNode = requestBody.findValue("subject");
         String subject = null;
         if (responseSubjectNode != null && !responseSubjectNode.isNull()) {

@@ -12,6 +12,7 @@ import static org.dspace.content.InstallItemServiceImpl.SET_OWNING_COLLECTION_EV
 import java.io.IOException;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
@@ -22,10 +23,12 @@ import java.util.regex.Pattern;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.collections4.ListUtils;
+import org.apache.commons.collections4.MapUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.dspace.api.DSpaceApi;
+import org.dspace.authorize.service.AuthorizeService;
 import org.dspace.content.Community;
 import org.dspace.content.DSpaceObject;
 import org.dspace.content.Item;
@@ -33,6 +36,7 @@ import org.dspace.content.service.SiteService;
 import org.dspace.content.service.clarin.ClarinItemService;
 import org.dspace.core.Constants;
 import org.dspace.core.Context;
+import org.dspace.eperson.Group;
 import org.dspace.event.Event;
 import org.dspace.handle.dao.HandleDAO;
 import org.dspace.handle.service.HandleService;
@@ -73,6 +77,9 @@ public class HandleServiceImpl implements HandleService {
 
     @Autowired
     protected SiteService siteService;
+
+    @Autowired(required = true)
+    protected AuthorizeService authorizeService;
 
     private static final Pattern[] IDENTIFIER_PATTERNS = {
         Pattern.compile("^hdl:(.*)$"),
@@ -474,6 +481,38 @@ public class HandleServiceImpl implements HandleService {
     @Override
     public String[] getAdditionalPrefixes() {
         return configurationService.getArrayProperty("handle.additional.prefixes");
+    }
+
+    @Override
+    public void updateHandleMetadata(Context context, DSpaceObject dso) throws SQLException, IOException {
+        String handle = dso.getHandle();
+        if (!(dso instanceof Item) || Objects.isNull(handle)
+                || !configurationService.getBooleanProperty("lr.pid.resolvemetadata", true)
+                || !hasAnonymousRead(context, dso)) {
+            return;
+        }
+        // By the prefix, not by the community: the submission could have been moved after it got the handle
+        boolean isEpicHandle = MapUtils.emptyIfNull(PIDConfiguration.getInstance().getPIDCommunityConfigurations())
+                .values().stream()
+                .filter(conf -> handle.startsWith(getHandleStart(conf)))
+                .max(Comparator.comparingInt(conf -> getHandleStart(conf).length()))
+                .map(PIDCommunityConfiguration::isEpic)
+                .orElse(false);
+        if (isEpicHandle) {
+            DSpaceApi.handle_HandleManager_registerFinalHandleURL(log, handle, dso);
+        }
+    }
+
+    /**
+     * What a handle of this community starts with, for example 11148/ or 11148/1-
+     */
+    private String getHandleStart(PIDCommunityConfiguration conf) {
+        return conf.getPrefix() + "/" + (StringUtils.isEmpty(conf.getSubprefix()) ? "" : conf.getSubprefix() + "-");
+    }
+
+    private boolean hasAnonymousRead(Context context, DSpaceObject dso) throws SQLException {
+        return authorizeService.getAuthorizedGroups(context, dso, Constants.READ).stream()
+                .anyMatch(group -> Group.ANONYMOUS.equals(group.getName()));
     }
 
     protected String createId(Context context, DSpaceObject dso) throws SQLException {

@@ -32,10 +32,12 @@ import org.dspace.app.rest.model.MetadataRest;
 import org.dspace.app.rest.model.MetadataValueRest;
 import org.dspace.app.rest.model.patch.Patch;
 import org.dspace.app.rest.utils.CommunityRestEqualityUtils;
+import org.dspace.app.rest.utils.Utils;
 import org.dspace.authorize.AuthorizeException;
 import org.dspace.authorize.service.AuthorizeService;
 import org.dspace.content.Bitstream;
 import org.dspace.content.Community;
+import org.dspace.content.service.BitstreamFormatService;
 import org.dspace.content.service.BitstreamService;
 import org.dspace.content.service.CommunityService;
 import org.dspace.core.Constants;
@@ -70,6 +72,9 @@ public class CommunityRestRepository extends DSpaceObjectRestRepository<Communit
 
     @Autowired
     BitstreamService bitstreamService;
+
+    @Autowired
+    BitstreamFormatService bitstreamFormatService;
 
     @Autowired
     CommunityRestEqualityUtils communityRestEqualityUtils;
@@ -331,6 +336,8 @@ public class CommunityRestRepository extends DSpaceObjectRestRepository<Communit
                     "The community with the given uuid already has a logo: " + community.getID());
         }
         Bitstream bitstream = cs.setLogo(context, community, uploadfile.getInputStream());
+        bitstream.setName(context, Utils.getFileName(uploadfile));
+        bitstream.setFormat(context, bitstreamFormatService.guessFormat(context, bitstream));
         cs.update(context, community);
         bitstreamService.update(context, bitstream);
         return converter.toRest(context.reloadEntity(bitstream), utils.obtainProjection());
