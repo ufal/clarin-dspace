@@ -145,10 +145,7 @@ public class SubmissionFormsControllerIT extends AbstractControllerIntegrationTe
                 .andExpect(jsonPath("$.type", is("submissionform")))
                 .andExpect(jsonPath("$._links.self.href", Matchers
                         .startsWith(REST_SERVER_URL + "config/submissionforms/traditionalpageone")))
-                .andExpect(jsonPath("$.rows[1].fields", not(contains(
-                        SubmissionFormFieldMatcher.matchFormFieldDefinition("onebox", "Title", null,
-                                "You must enter a main title for this item.", false,
-                                "Enter the main title of the item.", "dc.title")))));
+                .andExpect(jsonPath("$.rows[11].fields", hasSize(0)));
     }
 
     @Test
@@ -162,10 +159,10 @@ public class SubmissionFormsControllerIT extends AbstractControllerIntegrationTe
                 .andExpect(jsonPath("$.type", is("submissionform")))
                 .andExpect(jsonPath("$._links.self.href", Matchers
                         .startsWith(REST_SERVER_URL + "config/submissionforms/traditionalpageone")))
-                .andExpect(jsonPath("$.rows[1].fields", contains(
-                        SubmissionFormFieldMatcher.matchFormFieldDefinition("onebox", "Title", null,
-                                "You must enter a main title for this item.", false,
-                                "Enter the main title of the item.", "dc.title"))));
+                .andExpect(jsonPath("$.rows[11].fields", contains(
+                        SubmissionFormFieldMatcher.matchFormFieldDefinition("onebox",
+                                "Are you going to upload cmdi file? (Admin only field)", null, null, true,
+                                "Indicate whether you will upload cmdi file in the next step.", "local.hasCMDI"))));
     }
 
     @Test
