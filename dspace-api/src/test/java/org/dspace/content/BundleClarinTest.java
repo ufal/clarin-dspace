@@ -462,6 +462,69 @@ public class BundleClarinTest extends AbstractDSpaceObjectTest {
     }
 
     /**
+     * A file added after all license metadata were removed gets the license of the other files.
+     */
+    @Test
+    public void addBitstreamAfterLicenseMetadataWereRemoved() throws SQLException, AuthorizeException, IOException {
+        context.turnOffAuthorisationSystem();
+        clarinLicenseService.addLicenseMetadataToItem(context, clarinLicense, item);
+        this.addFileToBitstream();
+        clarinLicenseService.clearLicenseMetadataFromItem(context, item);
+
+        Bitstream file = this.addFileToBitstream();
+        this.assertLicenseOf(file, clarinLicense);
+        context.restoreAuthSystemState();
+    }
+
+    /**
+     * A file added to an item whose files have two licenses gets the stricter one, the other files keep theirs.
+     */
+    @Test
+    public void addBitstreamToItemWithFilesOfTwoLicenses() throws SQLException, AuthorizeException, IOException {
+        context.turnOffAuthorisationSystem();
+        Bitstream first = this.addFilesOfTwoLicenses();
+
+        Bitstream file = this.addFileToBitstream();
+        this.assertLicenseOf(file, secondClarinLicense);
+        this.assertLicenseOf(first, clarinLicense);
+        context.restoreAuthSystemState();
+    }
+
+    /**
+     * The new version of an item whose files have two licenses gets the stricter one.
+     */
+    @Test
+    public void newVersionOfItemWithFilesOfTwoLicenses() throws SQLException, AuthorizeException, IOException {
+        context.turnOffAuthorisationSystem();
+        this.addFilesOfTwoLicenses();
+
+        Item newVersion = VersionServiceFactory.getInstance().getVersionService()
+                .createNewVersion(context, item).getItem();
+        List<Bitstream> files = newVersion.getBundles(CONTENT_BUNDLE_NAME).get(0).getBitstreams();
+        assertEquals(2, files.size());
+        for (Bitstream file : files) {
+            this.assertLicenseOf(file, secondClarinLicense);
+        }
+        assertEquals(secondClarinLicense.getName(),
+                itemService.getMetadataFirstValue(newVersion, "dc", "rights", null, Item.ANY));
+        context.restoreAuthSystemState();
+    }
+
+    /**
+     * A file of an item without a license is added without one, also when dc.rights is a free text.
+     */
+    @Test
+    public void addBitstreamToItemWithoutLicense() throws SQLException, AuthorizeException, IOException {
+        context.turnOffAuthorisationSystem();
+        itemService.addMetadata(context, item, "dc", "rights", null, Item.ANY, "GNU GPL");
+        itemService.addMetadata(context, item, "dc", "rights", "holder", Item.ANY, "Holder");
+
+        Bitstream file = this.addFileToBitstream();
+        assertTrue(clarinLicenseResourceMappingService.findByBitstreamUUID(context, file.getID()).isEmpty());
+        context.restoreAuthSystemState();
+    }
+
+    /**
      * The clarin license metadata should be removed from the item.
      */
     @Test
@@ -512,6 +575,28 @@ public class BundleClarinTest extends AbstractDSpaceObjectTest {
         userMetadata.setMetadataValue("Test User");
         userMetadata.setTransaction(agreement);
         clarinUserMetadataService.update(context, userMetadata);
+    }
+
+    private void assertLicenseOf(Bitstream bitstream, ClarinLicense license) throws SQLException {
+        List<ClarinLicenseResourceMapping> mappings = clarinLicenseResourceMappingService
+                .findByBitstreamUUID(context, bitstream.getID());
+        assertEquals(1, mappings.size());
+        assertEquals(license.getID(), mappings.get(0).getLicense().getID());
+    }
+
+    /**
+     * The first file of the item gets the license, the second one the stricter second license, no license metadata.
+     */
+    private Bitstream addFilesOfTwoLicenses() throws SQLException, AuthorizeException, IOException {
+        secondClarinLicense.setConfirmation(Confirmation.ASK_ALWAYS);
+        clarinLicenseService.update(context, secondClarinLicense);
+        clarinLicenseService.addLicenseMetadataToItem(context, clarinLicense, item);
+        Bitstream first = this.addFileToBitstream();
+        Bitstream second = this.addFileToBitstream();
+        clarinLicenseResourceMappingService.detachLicenses(context, second);
+        clarinLicenseResourceMappingService.attachLicense(context, secondClarinLicense, second);
+        clarinLicenseService.clearLicenseMetadataFromItem(context, item);
+        return first;
     }
 
     private Bitstream addFileToBitstream() throws SQLException, AuthorizeException, IOException {

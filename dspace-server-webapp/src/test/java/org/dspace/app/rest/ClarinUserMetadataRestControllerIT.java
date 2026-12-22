@@ -1399,6 +1399,8 @@ public class ClarinUserMetadataRestControllerIT extends AbstractControllerIntegr
                             IOUtils.toInputStream("content", StandardCharsets.UTF_8))
                     .withName("file.txt")
                     .build();
+            // a new file gets the license of the other files of the item already
+            clarinLicenseResourceMappingService.detachLicenses(context, file);
             ClarinLicenseResourceMapping mapping =
                     ClarinLicenseResourceMappingBuilder.createClarinLicenseResourceMapping(context).build();
             mapping.setLicense(license);

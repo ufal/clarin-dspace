@@ -123,6 +123,10 @@ public class DefaultItemVersionProvider extends AbstractVersionProvider implemen
             copyMetadata(c, itemNew, previousItem);
             // The new files get the license which is named in the metadata, so write there the current one
             ClarinLicense clarinLicense = clarinLicenseService.findByItem(c, previousItem);
+            if (clarinLicense == null) {
+                // the files have different licenses, so the new version gets the strictest one
+                clarinLicense = clarinLicenseService.findStrictestFileLicense(c, previousItem);
+            }
             if (clarinLicense != null) {
                 itemService.clearMetadata(c, itemNew, "dc", "rights", null, Item.ANY);
                 itemService.clearMetadata(c, itemNew, "dc", "rights", "uri", Item.ANY);

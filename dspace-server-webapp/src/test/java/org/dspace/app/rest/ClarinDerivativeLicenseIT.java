@@ -175,6 +175,8 @@ public class ClarinDerivativeLicenseIT extends AbstractControllerIntegrationTest
         license.setName(name);
         license.setLicenseLabels(new HashSet<>(List.of(label)));
         clarinLicenseService.update(context, license);
+        // a new file gets the license of the other files of the item already
+        clarinLicenseResourceMappingService.detachLicenses(context, bitstream);
         ClarinLicenseResourceMapping mapping =
                 ClarinLicenseResourceMappingBuilder.createClarinLicenseResourceMapping(context).build();
         mapping.setLicense(license);

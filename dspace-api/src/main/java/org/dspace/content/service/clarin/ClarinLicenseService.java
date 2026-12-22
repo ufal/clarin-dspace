@@ -103,6 +103,25 @@ public interface ClarinLicenseService {
 
     void clearLicenseMetadataFromItem(Context context, Item item) throws SQLException;
 
+    /**
+     * Find the strictest license of the files of the item, the one which asks the user for the most.
+     *
+     * @param context DSpace context object
+     * @param item the item
+     * @return the strictest license of the ORIGINAL files of the item, or null when no file has a license
+     * @throws SQLException if database error
+     */
+    ClarinLicense findStrictestFileLicense(Context context, Item item) throws SQLException;
+
+    /**
+     * Give a new ORIGINAL file the license of its item. When the metadata of the item do not name a license, the file
+     * gets the strictest license of the other files of the item.
+     *
+     * @param context DSpace context object
+     * @param item the item of the bundle, or null
+     * @param bundle the bundle of the new file
+     * @param bitstream the new file
+     */
     void addClarinLicenseToBitstream(Context context, Item item, Bundle bundle, Bitstream bitstream);
 
     /**

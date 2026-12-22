@@ -19,6 +19,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 import org.apache.commons.collections4.CollectionUtils;
+import org.dspace.authorize.AuthorizationBitstreamUtils;
 import org.dspace.authorize.AuthorizeException;
 import org.dspace.authorize.service.AuthorizeService;
 import org.dspace.content.Bitstream;
@@ -175,6 +176,29 @@ public class ClarinLicenseServiceImpl implements ClarinLicenseService {
     }
 
     @Override
+    public ClarinLicense findStrictestFileLicense(Context context, Item item) throws SQLException {
+        Map<UUID, ClarinLicense> licenses = new HashMap<>();
+        for (ClarinLicenseResourceMapping mapping : this.findLicenseMappings(context, item)) {
+            if (Objects.nonNull(mapping.getLicense())) {
+                licenses.putIfAbsent(mapping.getBitstream().getID(), mapping.getLicense());
+            }
+        }
+        // in the order of the files, as the download check takes it
+        ClarinLicense strictest = null;
+        for (Bundle bundle : item.getBundles(Constants.CONTENT_BUNDLE_NAME)) {
+            for (Bitstream bitstream : bundle.getBitstreams()) {
+                ClarinLicense license = licenses.get(bitstream.getID());
+                if (Objects.nonNull(license) && (Objects.isNull(strictest)
+                        || AuthorizationBitstreamUtils.strictnessRank(license.getConfirmation())
+                        > AuthorizationBitstreamUtils.strictnessRank(strictest.getConfirmation()))) {
+                    strictest = license;
+                }
+            }
+        }
+        return strictest;
+    }
+
+    @Override
     public void addClarinLicenseToBitstream(Context context, Item item, Bundle bundle, Bitstream bitstream) {
         try {
             if (!Objects.equals(bundle.getName(), Constants.CONTENT_BUNDLE_NAME)) {
@@ -185,14 +209,15 @@ public class ClarinLicenseServiceImpl implements ClarinLicenseService {
                 return;
             }
 
-            if (CollectionUtils.isEmpty(itemService.getMetadata(item, "dc", "rights", Item.ANY, Item.ANY))) {
-                return;
-            }
-
-            ClarinLicense clarinLicense = this.findByItem(context, item);
-            // The item bitstreams doesn't have the license
+            List<MetadataValue> rights = itemService.getMetadata(item, "dc", "rights", Item.ANY, Item.ANY);
+            ClarinLicense clarinLicense = CollectionUtils.isEmpty(rights) ? null : this.findByItem(context, item);
             if (Objects.isNull(clarinLicense)) {
-                log.info("Cannot find clarin license of the item: " + item.getID());
+                // the license of the item is not known, so the new file gets the strictest license of the other files
+                ClarinLicense strictest = this.findStrictestFileLicense(context, item);
+                if (Objects.nonNull(strictest) && CollectionUtils.isEmpty(
+                        clarinLicenseResourceMappingService.findByBitstreamUUID(context, bitstream.getID()))) {
+                    this.clarinLicenseResourceMappingService.attachLicense(context, strictest, bitstream);
+                }
                 return;
             }
 

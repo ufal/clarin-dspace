@@ -784,6 +784,8 @@ public class ClarinBitstreamAccessTokenGateIT extends AbstractControllerIntegrat
      */
     private void attachTheLicence(Bitstream bitstream) throws Exception {
         context.turnOffAuthorisationSystem();
+        // a new file gets the license of the other files of the item already
+        clarinLicenseResourceMappingService.detachLicenses(context, bitstream);
         clarinLicenseResourceMappingService.attachLicense(context, clarinLicense, bitstream);
         context.restoreAuthSystemState();
         bitstreamsWithLicence.add(bitstream);

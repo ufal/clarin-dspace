@@ -232,7 +232,13 @@ public class AuthorizationBitstreamUtils {
         return Objects.nonNull(nameMatch) ? nameMatch : strictest;
     }
 
-    private static int strictnessRank(Confirmation confirmation) {
+    /**
+     * How much a license with this confirmation asks from the user, a higher number asks more.
+     *
+     * @param confirmation the confirmation of a license, or null
+     * @return the rank of the confirmation
+     */
+    public static int strictnessRank(Confirmation confirmation) {
         if (Objects.isNull(confirmation)) {
             return 0;
         }
