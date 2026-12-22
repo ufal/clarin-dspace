@@ -150,12 +150,28 @@ public class MatomoClientImplTest extends AbstractUnitTest {
 
     @Test
     public void testErrorMessageOfRefusedRequest() throws IOException {
+        List<String> lines = logOfResponse(200, "refused");
+
+        assertEquals(List.of("Unable to track the events on Matomo, response was: refused"), lines);
+    }
+
+    @Test
+    public void testErrorMessageOfFailedRequest() throws IOException {
+        List<String> lines = logOfResponse(500, "error");
+
+        assertEquals(List.of("Cannot register the event on Matomo, RESPONSE: Status 500. Content: error"), lines);
+    }
+
+    /**
+     * Sends a request with a visitor IP and returns the lines logged for the given Matomo response.
+     */
+    private List<String> logOfResponse(int status, String content) throws IOException {
         Mockito.when(builder.buildJSON(Mockito.any()))
-               .thenReturn("{'token_auth': 'custom-token', 'requests': ['?a=b']}");
+               .thenReturn("{'token_auth': 'custom-token', 'requests': ['?a=b&cip=192.0.2.1']}");
         StatusLine statusLine = Mockito.mock(StatusLine.class);
-        Mockito.when(statusLine.getStatusCode()).thenReturn(200);
+        Mockito.when(statusLine.getStatusCode()).thenReturn(status);
         Mockito.when(response.getStatusLine()).thenReturn(statusLine);
-        Mockito.when(response.getEntity()).thenReturn(new StringEntity("refused"));
+        Mockito.when(response.getEntity()).thenReturn(new StringEntity(content));
         Mockito.when(httpClient.execute(Mockito.any(HttpPost.class))).thenReturn(response);
 
         List<String> lines = new ArrayList<>();
@@ -170,11 +186,14 @@ public class MatomoClientImplTest extends AbstractUnitTest {
         logger.addAppender(appender);
         try {
             matomoClient.sendDetails(new MatomoRequestDetails().addParameter("a", "b"));
+        } catch (MatomoClientException e) {
+            // A failed request also throws, testFailSingleRequest checks that
+            if (status < 300) {
+                throw e;
+            }
         } finally {
             logger.removeAppender(appender);
         }
-
-        assertEquals(List.of("Unable to track requestBody: {'token_auth': '***', 'requests': ['?a=b']}, "
-                                 + "response was: refused"), lines);
+        return lines;
     }
 }

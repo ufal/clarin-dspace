@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Objects;
 
 import org.apache.commons.lang3.StringUtils;
+import org.dspace.core.Context;
 import org.dspace.core.Utils;
 /**
  * Class representing all DC inputs required for a submission, organized into pages
@@ -109,29 +110,51 @@ public class DCInputSet {
     public boolean isFieldPresent(String fieldName) {
         for (int i = 0; i < inputs.length; i++) {
             for (int j = 0; j < inputs[i].length; j++) {
-                DCInput field = inputs[i][j];
-                // If this is a "qualdrop_value" field, then the full field name is the field + dropdown qualifier
-                if (StringUtils.equals(field.getInputType(), "qualdrop_value")) {
-                    List<String> pairs = field.getPairs();
-                    for (int k = 0; k < pairs.size(); k += 2) {
-                        String qualifier = pairs.get(k + 1);
-                        String fullName = Utils.standardize(field.getSchema(), field.getElement(), qualifier, ".");
-                        if (fullName.equals(fieldName)) {
-                            return true;
-                        }
-                    }
-                } else if (field.isRelationshipField() &&
-                    ("relation." + field.getRelationshipType()).equals(fieldName)) {
+                if (definesField(inputs[i][j], fieldName)) {
                     return true;
-                } else {
-                    String fullName = field.getFieldName();
-                    if (Objects.equals(fullName, fieldName)) {
-                        return true;
-                    }
                 }
             }
         }
         return false;
+    }
+
+    /**
+     * May the current user change the named field? The ACL of an input can keep it for admins.
+     * When the field has more inputs, one input that allows the change is enough.
+     *
+     * @param c         current context
+     * @param fieldName selects the field.
+     * @return true if an input of this set for the field allows the write
+     */
+    public boolean isFieldWriteAllowed(Context c, String fieldName) {
+        for (int i = 0; i < inputs.length; i++) {
+            for (int j = 0; j < inputs[i].length; j++) {
+                DCInput field = inputs[i][j];
+                if (definesField(field, fieldName) && field.isAllowedAction(c, ACL.ACTION_WRITE)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private boolean definesField(DCInput field, String fieldName) {
+        // If this is a "qualdrop_value" field, then the full field name is the field + dropdown qualifier
+        if (StringUtils.equals(field.getInputType(), "qualdrop_value")) {
+            List<String> pairs = field.getPairs();
+            for (int k = 0; k < pairs.size(); k += 2) {
+                String qualifier = pairs.get(k + 1);
+                String fullName = Utils.standardize(field.getSchema(), field.getElement(), qualifier, ".");
+                if (fullName.equals(fieldName)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (field.isRelationshipField() && ("relation." + field.getRelationshipType()).equals(fieldName)) {
+            return true;
+        }
+        return Objects.equals(field.getFieldName(), fieldName);
     }
 
     /**
