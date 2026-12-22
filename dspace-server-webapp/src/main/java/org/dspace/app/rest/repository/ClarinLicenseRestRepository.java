@@ -31,9 +31,12 @@ import org.dspace.app.rest.exception.UnprocessableEntityException;
 import org.dspace.app.rest.model.ClarinLicenseLabelRest;
 import org.dspace.app.rest.model.ClarinLicenseRest;
 import org.dspace.authorize.AuthorizeException;
+import org.dspace.content.MetadataField;
 import org.dspace.content.clarin.ClarinLicense;
 import org.dspace.content.clarin.ClarinLicenseLabel;
 import org.dspace.content.clarin.ClarinUserRegistration;
+import org.dspace.content.service.MetadataFieldService;
+import org.dspace.content.service.MetadataValueService;
 import org.dspace.content.service.clarin.ClarinLicenseService;
 import org.dspace.content.service.clarin.ClarinUserRegistrationService;
 import org.dspace.core.Context;
@@ -65,6 +68,12 @@ public class ClarinLicenseRestRepository extends DSpaceRestRepository<ClarinLice
 
     @Autowired
     ClarinUserRegistrationService userRegistrationService;
+
+    @Autowired
+    MetadataFieldService metadataFieldService;
+
+    @Autowired
+    MetadataValueService metadataValueService;
 
     @Override
     @PreAuthorize("permitAll()")
@@ -237,7 +246,7 @@ public class ClarinLicenseRestRepository extends DSpaceRestRepository<ClarinLice
             if (Objects.isNull(clarinLicense)) {
                 throw new ResourceNotFoundException("Clarin license with id: " + id + " not found");
             }
-            if (clarinLicense.getNonDeletedBitstreams() > 0) {
+            if (clarinLicense.getNonDeletedBitstreams() > 0 || isNamedByItem(context, clarinLicense)) {
                 throw new DSpaceBadRequestException("Clarin License " + clarinLicense.getName() +
                         " is in use and cannot be deleted");
             }
@@ -246,6 +255,14 @@ public class ClarinLicenseRestRepository extends DSpaceRestRepository<ClarinLice
         } catch (SQLException e) {
             throw new RuntimeException("Error while trying to delete " + ClarinLicenseRest.NAME + " with id: " + id, e);
         }
+    }
+
+    /**
+     * Whether an item, also a submission without files, names the license in {@code dc.rights}.
+     */
+    private boolean isNamedByItem(Context context, ClarinLicense clarinLicense) throws SQLException {
+        MetadataField rights = metadataFieldService.findByElement(context, "dc", "rights", null);
+        return metadataValueService.findByFieldAndValue(context, rights, clarinLicense.getName()).hasNext();
     }
 
     @Override
