@@ -148,6 +148,53 @@ public class ClarinVersionedHandleIdentifierProviderIT extends AbstractIntegrati
         assertThat(metadataValues.get(0).getValue(), equalTo(installedItemHandleRef));
     }
 
+    @Test
+    public void testDeleteNewestVersionRemovesLink() throws Exception {
+        registerProvider(ClarinVersionedHandleIdentifierProvider.class);
+        Item itemV1 = ItemBuilder.createItem(context, collection)
+                .withTitle("First version")
+                .build();
+        Item itemV2 = installNewVersion(itemV1);
+        itemService.addMetadata(context, itemV1, "dc", "relation", null, null, "Other relation", null, -1);
+        itemService.addMetadata(context, itemV1, "dc", "relation", "isreplacedby", null, "Other item", null, -1);
+        assertThat(itemService.getMetadata(itemV1, "dc", "relation", "isreplacedby", Item.ANY).size(), equalTo(2));
+
+        itemService.delete(context, itemV2);
+
+        itemV1 = context.reloadEntity(itemV1);
+        assertThat(itemService.getMetadataFirstValue(itemV1, "dc", "relation", "isreplacedby", Item.ANY),
+                equalTo("Other item"));
+        assertThat(itemService.getMetadata(itemV1, "dc", "relation", "isreplacedby", Item.ANY).size(), equalTo(1));
+        assertThat(itemService.getMetadataFirstValue(itemV1, "dc", "relation", null, Item.ANY),
+                equalTo("Other relation"));
+    }
+
+    @Test
+    public void testDeleteFirstVersionRemovesLinksFromAllVersions() throws Exception {
+        registerProvider(ClarinVersionedHandleIdentifierProvider.class);
+        Item itemV1 = ItemBuilder.createItem(context, collection)
+                .withTitle("First version")
+                .build();
+        Item itemV2 = installNewVersion(itemV1);
+        // a new version can also be made from an older version, so itemV3 replaces itemV1
+        Item itemV3 = installNewVersion(itemV1);
+        assertThat(itemService.getMetadata(itemV2, "dc", "relation", "replaces", Item.ANY).size(), equalTo(1));
+        assertThat(itemService.getMetadata(itemV3, "dc", "relation", "replaces", Item.ANY).size(), equalTo(1));
+
+        itemService.delete(context, itemV1);
+
+        itemV2 = context.reloadEntity(itemV2);
+        itemV3 = context.reloadEntity(itemV3);
+        assertThat(itemService.getMetadata(itemV2, "dc", "relation", "replaces", Item.ANY).size(), equalTo(0));
+        assertThat(itemService.getMetadata(itemV3, "dc", "relation", "replaces", Item.ANY).size(), equalTo(0));
+    }
+
+    private Item installNewVersion(Item item) throws Exception {
+        Item newItem = VersionBuilder.createVersion(context, item, "New version").build().getItem();
+        return installItemService.installItem(context,
+                ContentServiceFactory.getInstance().getWorkspaceItemService().findByItem(context, newItem));
+    }
+
     private void registerProvider(Class type) {
         // Register our new provider
         IdentifierProvider identifierProvider =
