@@ -7,6 +7,7 @@
  */
 package org.dspace.app.rest;
 
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
@@ -16,6 +17,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import java.io.InputStream;
 import java.net.URI;
+import java.util.List;
 
 import org.apache.commons.codec.CharEncoding;
 import org.apache.commons.io.IOUtils;
@@ -742,5 +744,117 @@ public class BitstreamByHandleRestControllerIT extends AbstractControllerIntegra
                         equalTo("attachment; filename=\"Media (+)#9) ano\"; "
                                 + "filename*=UTF-8''M%C3%A9di%C3%A1%20%28%2B%29%239%29%20ano")))
                 .andExpect(content().string(bitstreamContent));
+    }
+
+    @Test
+    public void downloadRangeOfBitstreamByHandle() throws Exception {
+        Bitstream bitstream = createBitstream("0123456789");
+        String url = ENDPOINT_BASE + "/" + bitstream.getBundles().get(0).getItems().get(0).getHandle();
+
+        // The two forms of the URL, asking for the rest of an interrupted download
+        for (String path : List.of(url + "/range.txt", url + "?filename=range.txt")) {
+            getClient().perform(get(path).header(HttpHeaders.RANGE, "bytes=4-"))
+                    .andExpect(status().isPartialContent())
+                    .andExpect(header().string(HttpHeaders.CONTENT_RANGE, "bytes 4-9/10"))
+                    .andExpect(header().longValue(HttpHeaders.CONTENT_LENGTH, 6))
+                    .andExpect(header().string(HttpHeaders.ACCEPT_RANGES, "bytes"))
+                    .andExpect(header().string(HttpHeaders.ETAG, "\"" + bitstream.getChecksum() + "\""))
+                    .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION,
+                            equalTo("attachment; filename=\"range.txt\"; filename*=UTF-8''range.txt")))
+                    .andExpect(content().string("456789"));
+        }
+
+        // The client already has the whole file, so nothing is sent again
+        getClient().perform(get(url + "/range.txt").header(HttpHeaders.RANGE, "bytes=10-"))
+                .andExpect(status().isRequestedRangeNotSatisfiable())
+                .andExpect(header().string(HttpHeaders.CONTENT_RANGE, "bytes */10"))
+                .andExpect(content().string(""));
+    }
+
+    @Test
+    public void downloadSeveralRangesOfBitstreamByHandle() throws Exception {
+        Bitstream bitstream = createBitstream("0123456789");
+        String url = ENDPOINT_BASE + "/" + bitstream.getBundles().get(0).getItems().get(0).getHandle() + "/range.txt";
+
+        // The body is longer than the file, so the length of the file must not be sent
+        getClient().perform(get(url).header(HttpHeaders.RANGE, "bytes=1-2,5-6"))
+                .andExpect(status().isPartialContent())
+                .andExpect(header().doesNotExist(HttpHeaders.CONTENT_LENGTH))
+                .andExpect(content().string(containsString("Content-Range: bytes 1-2/10")))
+                .andExpect(content().string(containsString("Content-Range: bytes 5-6/10")));
+    }
+
+    @Test
+    public void downloadRangeOfChangedBitstreamByHandle() throws Exception {
+        Bitstream bitstream = createBitstream("0123456789");
+        String url = ENDPOINT_BASE + "/" + bitstream.getBundles().get(0).getItems().get(0).getHandle() + "/range.txt";
+
+        getClient().perform(get(url).header(HttpHeaders.RANGE, "bytes=4-")
+                        .header(HttpHeaders.IF_RANGE, "\"" + bitstream.getChecksum() + "\""))
+                .andExpect(status().isPartialContent())
+                .andExpect(content().string("456789"));
+
+        // The client has a part of another file, so it must get the whole new one
+        getClient().perform(get(url).header(HttpHeaders.RANGE, "bytes=4-")
+                        .header(HttpHeaders.IF_RANGE, "\"00000000000000000000000000000000\""))
+                .andExpect(status().isOk())
+                .andExpect(header().doesNotExist(HttpHeaders.CONTENT_RANGE))
+                .andExpect(header().longValue(HttpHeaders.CONTENT_LENGTH, 10))
+                .andExpect(content().string("0123456789"));
+    }
+
+    @Test
+    public void headOfBitstreamByHandleOffersRanges() throws Exception {
+        Bitstream bitstream = createBitstream("0123456789");
+        String url = ENDPOINT_BASE + "/" + bitstream.getBundles().get(0).getItems().get(0).getHandle() + "/range.txt";
+
+        getClient().perform(head(url))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.ACCEPT_RANGES, "bytes"))
+                .andExpect(header().string(HttpHeaders.ETAG, "\"" + bitstream.getChecksum() + "\""))
+                .andExpect(header().exists(HttpHeaders.LAST_MODIFIED))
+                .andExpect(header().longValue(HttpHeaders.CONTENT_LENGTH, 10))
+                .andExpect(content().string(""));
+    }
+
+    @Test
+    public void downloadRangeOfRestrictedBitstreamByHandle() throws Exception {
+        Bitstream bitstream = createBitstream("0123456789");
+        String url = ENDPOINT_BASE + "/" + bitstream.getBundles().get(0).getItems().get(0).getHandle() + "/range.txt";
+        context.turnOffAuthorisationSystem();
+        authorizeService.removeAllPolicies(context, bitstream);
+        ResourcePolicyBuilder.createResourcePolicy(context, admin, null)
+                .withDspaceObject(bitstream)
+                .withAction(Constants.READ)
+                .build();
+        context.restoreAuthSystemState();
+
+        getClient(getAuthToken(admin.getEmail(), password)).perform(get(url).header(HttpHeaders.RANGE, "bytes=4-"))
+                .andExpect(status().isPartialContent())
+                .andExpect(content().string("456789"));
+        getClient(getAuthToken(eperson.getEmail(), password)).perform(get(url).header(HttpHeaders.RANGE, "bytes=4-"))
+                .andExpect(status().isForbidden())
+                .andExpect(header().doesNotExist(HttpHeaders.CONTENT_RANGE))
+                .andExpect(content().string(""));
+        getClient().perform(get(url).header(HttpHeaders.RANGE, "bytes=4-"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().doesNotExist(HttpHeaders.CONTENT_RANGE))
+                .andExpect(content().string(""));
+    }
+
+    private Bitstream createBitstream(String bitstreamContent) throws Exception {
+        context.turnOffAuthorisationSystem();
+        parentCommunity = CommunityBuilder.createCommunity(context).withName("Parent Community").build();
+        Collection col = CollectionBuilder.createCollection(context, parentCommunity).withName("Collection").build();
+        Item item = ItemBuilder.createItem(context, col).withAuthor("Test Author").build();
+        Bitstream bitstream;
+        try (InputStream is = IOUtils.toInputStream(bitstreamContent, CharEncoding.UTF_8)) {
+            bitstream = BitstreamBuilder.createBitstream(context, item, is)
+                    .withName("range.txt")
+                    .withMimeType("text/plain")
+                    .build();
+        }
+        context.restoreAuthSystemState();
+        return bitstream;
     }
 }

@@ -18,13 +18,12 @@ import org.apache.logging.log4j.Logger;
 import org.dspace.app.rest.Parameter;
 import org.dspace.app.rest.SearchRestMethod;
 import org.dspace.app.rest.exception.DSpaceBadRequestException;
+import org.dspace.app.rest.exception.RepositoryMethodNotImplementedException;
 import org.dspace.app.rest.model.MetadataValueWrapper;
 import org.dspace.app.rest.model.MetadataValueWrapperRest;
 import org.dspace.app.rest.utils.Utils;
-import org.dspace.content.MetadataField;
 import org.dspace.content.MetadataValue;
 import org.dspace.content.service.ItemService;
-import org.dspace.content.service.MetadataFieldService;
 import org.dspace.content.service.MetadataValueService;
 import org.dspace.core.Context;
 import org.dspace.discovery.DiscoverQuery;
@@ -55,9 +54,6 @@ public class MetadataValueRestRepository extends DSpaceRestRepository<MetadataVa
 
     @Autowired
     MetadataValueService metadataValueService;
-
-    @Autowired
-    MetadataFieldService metadataFieldService;
 
     @Autowired
     private SearchService searchService;
@@ -224,18 +220,7 @@ public class MetadataValueRestRepository extends DSpaceRestRepository<MetadataVa
 
     @Override
     public Page<MetadataValueWrapperRest> findAll(Context context, Pageable pageable) {
-        List<MetadataValueWrapper> metadataValueWrappers = new ArrayList<>();
-        try {
-            List<MetadataField> metadataFields = metadataFieldService.findAll(context);
-            for (MetadataField metadataField : metadataFields) {
-                metadataValueWrappers.addAll(this.convertMetadataValuesToWrappers(
-                        this.metadataValueService.findByField(context, metadataField)));
-            }
-        } catch (SQLException | IOException e) {
-            throw new RuntimeException(e.getMessage(), e);
-        }
-
-        return converter.toRestPage(metadataValueWrappers, pageable, utils.obtainProjection());
+        throw new RepositoryMethodNotImplementedException(MetadataValueWrapperRest.NAME, "findAll");
     }
 
     @Override

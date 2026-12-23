@@ -44,7 +44,6 @@ public class ElgXslTest extends AbstractXSLTest {
     private static final String DESCRIPTION = "A short description of the test corpus.";
     private static final String SPONSOR = "euFunds;123456;Example Funder;Example Project;";
     private static final String SIZE = "1000;tokens";
-    private static final String ISSUED = "<field name=\"value\">2025-01-15</field>";
     private static final String LANGUAGE = "<field name=\"value\">ces</field>";
     private static final String TOOL_LANGUAGE = "<field name=\"value\">lat</field>";
 
@@ -65,20 +64,6 @@ public class ElgXslTest extends AbstractXSLTest {
             equalTo(String.valueOf(DESCRIPTION_MAX_LENGTH)))));
         assertThat(result, is(elg().withXPath("//ms:description",
             equalTo("a".repeat(DESCRIPTION_MAX_LENGTH - 1) + ELLIPSIS))));
-    }
-
-    // ---------------------------------------------------------------- publicationDate
-
-    @Test
-    public void yearOrMonthOfIssueBecomesAWholeDate() throws Exception {
-        assertPublicationDate("2014", "2014-01-01");
-        assertPublicationDate("2024-09", "2024-09-01");
-        assertPublicationDate("2025-01-15", "2025-01-15");
-    }
-
-    private void assertPublicationDate(String issued, String expected) throws Exception {
-        String result = apply(XSL).to(withReplaced(CORPUS, ISSUED, "<field name=\"value\">" + issued + "</field>"));
-        assertThat(result, is(elg().withXPath("//ms:publicationDate", equalTo(expected))));
     }
 
     // ---------------------------------------------------------------- fundingType

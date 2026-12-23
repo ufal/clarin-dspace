@@ -139,6 +139,8 @@ public class MetadataBitstreamController {
         name = item.getName() + ".zip";
         response.setHeader(HttpHeaders.CONTENT_DISPOSITION, buildContentDisposition(name));
         response.setContentType("application/zip");
+        // The ZIP is built anew for every request, so an interrupted download has to start again
+        response.setHeader(HttpHeaders.ACCEPT_RANGES, "none");
         if (RequestMethod.HEAD.name().equals(request.getMethod())) {
             return;
         }

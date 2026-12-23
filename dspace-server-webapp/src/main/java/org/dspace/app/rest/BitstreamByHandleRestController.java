@@ -10,12 +10,8 @@ package org.dspace.app.rest;
 import static org.dspace.core.Constants.CONTENT_BUNDLE_NAME;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.URI;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
-import java.text.Normalizer;
 import java.util.List;
 import java.util.Objects;
 
@@ -24,7 +20,9 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
 import org.dspace.app.rest.model.BitstreamRest;
+import org.dspace.app.rest.utils.BitstreamResource;
 import org.dspace.app.rest.utils.ContextUtil;
+import org.dspace.app.rest.utils.HttpHeadersInitializer;
 import org.dspace.app.statistics.clarin.ClarinFileDownloadLogger;
 import org.dspace.authorize.AuthorizeException;
 import org.dspace.authorize.service.AuthorizeService;
@@ -36,6 +34,7 @@ import org.dspace.content.Item;
 import org.dspace.content.service.BitstreamService;
 import org.dspace.core.Constants;
 import org.dspace.core.Context;
+import org.dspace.eperson.EPerson;
 import org.dspace.handle.service.HandleService;
 import org.dspace.services.ConfigurationService;
 import org.dspace.services.EventService;
@@ -43,9 +42,12 @@ import org.dspace.storage.bitstore.S3BitStoreService;
 import org.dspace.storage.bitstore.service.S3DirectDownloadService;
 import org.dspace.usage.UsageEvent;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpRange;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
@@ -124,16 +126,18 @@ public class BitstreamByHandleRestController {
      * @param filename the bitstream filename (e.g. "pdtvallex-4.5.xml")
      * @param request  the HTTP request
      * @param response the HTTP response
-     * @throws IOException if an I/O error occurs during streaming
+     * @return the file, or the part of it the Range header asks for; null when the response is already set
+     * @throws IOException if the file cannot be read
      */
     @RequestMapping(method = {RequestMethod.GET, RequestMethod.HEAD},
                     value = "/{prefix}/{suffix}")
-    public void downloadBitstreamByHandleFilenameParam(@PathVariable String prefix,
-                                                       @PathVariable String suffix,
-                                                       @RequestParam("filename") String filename,
-                                                       HttpServletRequest request,
-                                                       HttpServletResponse response) throws IOException {
-        downloadBitstreamByHandle(prefix, suffix, filename, request, response);
+    public ResponseEntity<Resource> downloadBitstreamByHandleFilenameParam(@PathVariable String prefix,
+                                                                           @PathVariable String suffix,
+                                                                           @RequestParam("filename") String filename,
+                                                                           HttpServletRequest request,
+                                                                           HttpServletResponse response)
+            throws IOException {
+        return downloadBitstreamByHandle(prefix, suffix, filename, request, response);
     }
 
     /**
@@ -144,15 +148,16 @@ public class BitstreamByHandleRestController {
      * @param filename the bitstream filename (e.g. "pdtvallex-4.5.xml")
      * @param request  the HTTP request
      * @param response the HTTP response
-     * @throws IOException if an I/O error occurs during streaming
+     * @return the file, or the part of it the Range header asks for; null when the response is already set
+     * @throws IOException if the file cannot be read
      */
     @RequestMapping(method = {RequestMethod.GET, RequestMethod.HEAD},
                     value = "/{prefix}/{suffix}/{filename:.+}")
-    public void downloadBitstreamByHandle(@PathVariable String prefix,
-                                          @PathVariable String suffix,
-                                          @PathVariable String filename,
-                                          HttpServletRequest request,
-                                          HttpServletResponse response) throws IOException {
+    public ResponseEntity<Resource> downloadBitstreamByHandle(@PathVariable String prefix,
+                                                              @PathVariable String suffix,
+                                                              @PathVariable String filename,
+                                                              HttpServletRequest request,
+                                                              HttpServletResponse response) throws IOException {
         String handle = prefix + "/" + suffix;
 
         Context context = ContextUtil.obtainContext(request);
@@ -160,7 +165,7 @@ public class BitstreamByHandleRestController {
             log.error("Cannot obtain the context from the request.");
             response.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
                     "Cannot obtain the context from the request.");
-            return;
+            return null;
         }
 
         try {
@@ -170,7 +175,7 @@ public class BitstreamByHandleRestController {
                 log.warn("Handle '{}' does not resolve to a valid Item.", handle);
                 response.sendError(HttpServletResponse.SC_NOT_FOUND,
                         "Handle '" + handle + "' does not resolve to a valid item.");
-                return;
+                return null;
             }
 
             Item item = (Item) dso;
@@ -180,7 +185,7 @@ public class BitstreamByHandleRestController {
                 log.warn("No bitstream with name '{}' found for handle '{}'.", filename, handle);
                 response.sendError(HttpServletResponse.SC_NOT_FOUND,
                         "Bitstream '" + filename + "' not found for handle '" + handle + "'.");
-                return;
+                return null;
             }
 
             // Authorization is checked explicitly here (not via @PreAuthorize) because the
@@ -204,39 +209,50 @@ public class BitstreamByHandleRestController {
             String name = StringUtils.isNotBlank(bitstream.getName())
                     ? bitstream.getName() : bitstream.getID().toString();
 
+            HttpHeadersInitializer headersInitializer = new HttpHeadersInitializer()
+                    .withBufferSize(BUFFER_SIZE)
+                    .withFileName(name)
+                    .withMimetype(mimeType)
+                    .withDisposition(HttpHeadersInitializer.CONTENT_DISPOSITION_ATTACHMENT)
+                    .with(request)
+                    .with(response);
+
             // findBitstreamByName searches ORIGINAL bundles only, so every hit here is safe to redirect.
             if (isS3DirectDownload(bitstream)) {
                 context.complete();
-                redirectToS3DownloadUrl(name, bitstream.getInternalId(), mimeType, response);
-                return;
+                redirectToS3DownloadUrl(name, bitstream.getInternalId(), headersInitializer.initialiseHeaders(),
+                        response);
+                return null;
             }
 
-            response.setContentType(mimeType);
-            response.setHeader(HttpHeaders.CONTENT_DISPOSITION,
-                    buildContentDisposition(name));
-
-            long size = bitstream.getSizeBytes();
-            if (size > 0) {
-                response.setHeader(HttpHeaders.CONTENT_LENGTH, String.valueOf(size));
-            }
-
-            if (RequestMethod.HEAD.name().equals(request.getMethod())) {
-                // HEAD request — only headers, no body
-                context.complete();
-                return;
-            }
-
-            // Stream with the request context: retrieve() checks READ again, so it needs the current user.
-            try (InputStream is = bitstreamService.retrieve(context, bitstream)) {
-                byte[] buffer = new byte[BUFFER_SIZE];
-                int bytesRead;
-                while ((bytesRead = is.read(buffer)) != -1) {
-                    response.getOutputStream().write(buffer, 0, bytesRead);
-                }
-                response.getOutputStream().flush();
-            }
-            // Close DB connection after streaming is complete
+            EPerson currentUser = context.getCurrentUser();
+            BitstreamResource resource = new BitstreamResource(name, bitstream.getID(),
+                    currentUser != null ? currentUser.getID() : null, context.getSpecialGroupUuids(), false);
+            Long lastModified = bitstreamService.getLastModified(bitstream);
+            // Close the DB connection now, so that it does not stay open during the download
             context.complete();
+
+            headersInitializer.withChecksum(resource.getChecksum()).withLength(resource.contentLength());
+            if (lastModified != null) {
+                headersInitializer.withLastModified(lastModified);
+            }
+            if (!headersInitializer.isValid()) {
+                return null;
+            }
+            HttpHeaders headers = headersInitializer.initialiseHeaders();
+            if (RequestMethod.HEAD.name().equals(request.getMethod())) {
+                return ResponseEntity.ok().headers(headers).build();
+            }
+            try {
+                HttpRange.toResourceRegions(HttpRange.parseRanges(request.getHeader(HttpHeaders.RANGE)), resource);
+            } catch (IllegalArgumentException e) {
+                // Spring would send the whole file with the 416
+                return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                        .header(HttpHeaders.CONTENT_RANGE, "bytes */" + resource.contentLength()).build();
+            }
+            // Spring sets the length of what it really sends: the whole file, one range or several ranges
+            headers.remove(HttpHeaders.CONTENT_LENGTH);
+            return ResponseEntity.ok().headers(headers).body(resource);
         } catch (AuthorizeException e) {
             log.warn("Unauthorized access to bitstream '{}' for handle '{}'.", filename, handle);
             if (context.getCurrentUser() == null) {
@@ -252,8 +268,8 @@ public class BitstreamByHandleRestController {
             response.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
                     "An internal error occurred.");
         }
+        return null;
     }
-
 
     private boolean isS3DirectDownload(Bitstream bitstream) {
         // store 0 is the local assetstore, S3 does not have its files
@@ -263,7 +279,7 @@ public class BitstreamByHandleRestController {
     }
 
     /** Send a 302 to a presigned S3 URL instead of streaming the file through this backend. */
-    private void redirectToS3DownloadUrl(String bitName, String bitInternalId, String mimeType,
+    private void redirectToS3DownloadUrl(String bitName, String bitInternalId, HttpHeaders headers,
                                          HttpServletResponse response) throws IOException {
         try {
             String bucket = configurationService.getProperty("assetstore.s3.bucketName", "");
@@ -279,7 +295,8 @@ public class BitstreamByHandleRestController {
             int expirationTime = configurationService.getIntProperty("s3.download.direct.expiration", 3600);
             String presignedUrl = s3DirectDownloadService
                     .generatePresignedUrl(bucket, bitstreamPath, expirationTime, bitName,
-                            buildContentDisposition(bitName), mimeType);
+                            headers.getFirst(HttpHeaders.CONTENT_DISPOSITION),
+                            headers.getFirst(HttpHeaders.CONTENT_TYPE));
 
             if (StringUtils.isBlank(presignedUrl)) {
                 throw new IllegalStateException("Failed to generate presigned URL for bitstream: " + bitInternalId);
@@ -292,53 +309,6 @@ public class BitstreamByHandleRestController {
             response.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
                     "The file could not be downloaded from the storage.");
         }
-    }
-
-    /**
-     * Build the Content-Disposition value the way vanilla's HttpHeadersInitializer does: an ASCII
-     * fallback in {@code filename} for clients that predate RFC 5987, plus the real UTF-8 name in
-     * {@code filename*} for everyone else. This endpoint has no upstream counterpart, so the logic
-     * is copied from vanilla rather than shared, to keep it tracking upstream's behaviour.
-     * curl -J on Windows cannot create files with non-ASCII characters from a raw UTF-8 header,
-     * which is why this endpoint needs it too.
-     */
-    private String buildContentDisposition(String name) {
-        return String.format("attachment; filename=\"%s\"; filename*=UTF-8''%s",
-                createFallbackAsciiName(name), createEncodedUtf8Name(name));
-    }
-
-    /**
-     * Creates a safe ASCII-only fallback filename by removing diacritics (accents)
-     * and replacing any remaining non-ASCII characters.
-     * E.g., "ä-ö-é.pdf" becomes "a-o-e.pdf".
-     * @param originalFilename The original filename.
-     * @return A string containing only ASCII characters.
-     */
-    private String createFallbackAsciiName(String originalFilename) {
-        if (originalFilename == null) {
-            return "";
-        }
-        String normalized = Normalizer.normalize(originalFilename, Normalizer.Form.NFD);
-        String withoutAccents = normalized.replaceAll("\\p{InCombiningDiacriticalMarks}+", "");
-        // Deviates from vanilla by escaping \ and ": the value is a quoted-string, and a name
-        // containing a quote closes it early. Vanilla still has that bug.
-        return withoutAccents.replaceAll("[^\\x00-\\x7F]", "")
-                .replace("\\", "\\\\")
-                .replace("\"", "\\\"");
-    }
-
-    /**
-     * Creates a percent-encoded UTF-8 filename according to RFC 5987.
-     * This is for the `filename*` parameter.
-     * E.g., "ä ö é.pdf" becomes "%C3%A4%20%C3%B6%20%C3%A9.pdf".
-     * @param originalFilename The original filename.
-     * @return A percent-encoded string.
-     */
-    private String createEncodedUtf8Name(String originalFilename) {
-        if (originalFilename == null) {
-            return "";
-        }
-        return URLEncoder.encode(originalFilename, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     /**

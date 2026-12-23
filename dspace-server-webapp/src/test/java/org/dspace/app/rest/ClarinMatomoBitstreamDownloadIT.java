@@ -133,6 +133,16 @@ public class ClarinMatomoBitstreamDownloadIT extends AbstractControllerIntegrati
     }
 
     @Test
+    public void resumedDownloadByHandleIsCountedOnce() throws Exception {
+        String url = "/api/core/bitstreams/handle/" + item.getHandle() + "/my file.txt";
+
+        getClient().perform(get(url)).andExpect(status().isOk());
+        getClient().perform(get(url).header("Range", "bytes=10-")).andExpect(status().isPartialContent());
+
+        assertEquals(1, matomoClient.hits.size());
+    }
+
+    @Test
     public void zipDownloadSendsOneHitPerFile() throws Exception {
         configurationService.setProperty(SITE_ID_PROPERTY, "4");
         context.turnOffAuthorisationSystem();

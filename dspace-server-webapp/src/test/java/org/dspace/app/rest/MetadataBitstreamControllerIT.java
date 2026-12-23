@@ -158,6 +158,22 @@ public class MetadataBitstreamControllerIT extends AbstractControllerIntegration
     }
 
     @Test
+    public void allZipDoesNotOfferRanges() throws Exception {
+        byte[] zipBytes = getClient()
+                .perform(get(METADATABITSTREAM_ENDPOINT + "/" + publicItem.getID() + "/" + ALL_ZIP_PATH)
+                        .param(HANDLE_PARAM, publicItem.getHandle()).header(HttpHeaders.RANGE, "bytes=4-"))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.ACCEPT_RANGES, "none"))
+                .andExpect(header().doesNotExist(HttpHeaders.CONTENT_RANGE))
+                .andReturn().getResponse().getContentAsByteArray();
+
+        // The whole ZIP, from its first byte
+        try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(zipBytes))) {
+            assertEquals(bts.getName(), zis.getNextEntry().getName());
+        }
+    }
+
+    @Test
     public void downloadAllZipIsRefusedOverTheSizeLimit() throws Exception {
         configurationService.setProperty("download.all.limit.max.file.size", BITSTREAM_CONTENT.length() - 1);
         getClient().perform(get(METADATABITSTREAM_ENDPOINT + "/" + publicItem.getID() + "/" + ALL_ZIP_PATH)

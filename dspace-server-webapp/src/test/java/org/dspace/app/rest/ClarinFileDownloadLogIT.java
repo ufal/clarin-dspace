@@ -84,7 +84,7 @@ public class ClarinFileDownloadLogIT extends AbstractControllerIntegrationTest {
     @Test
     public void downloadByHandleOfUserIsLogged() throws Exception {
         getClient(getAuthToken(eperson.getEmail(), password))
-            .perform(get("/api/core/bitstreams/handle/" + item.getHandle() + "/file.txt"))
+            .perform(get(handleUrl()))
             .andExpect(status().isOk());
 
         assertEquals(List.of("The user name: " + eperson.getFullName() + ", uuid: " + eperson.getID()
@@ -104,6 +104,7 @@ public class ClarinFileDownloadLogIT extends AbstractControllerIntegrationTest {
     @Test
     public void resumedDownloadIsNotLogged() throws Exception {
         getClient().perform(get(contentUrl()).header("Range", "bytes=1-")).andExpect(status().isPartialContent());
+        getClient().perform(get(handleUrl()).header("Range", "bytes=1-")).andExpect(status().isPartialContent());
         getClient().perform(get(zipUrl()).param("handleId", item.getHandle()).header("Range", "bytes=1-"))
                    .andExpect(status().isOk());
 
@@ -119,6 +120,10 @@ public class ClarinFileDownloadLogIT extends AbstractControllerIntegrationTest {
 
     private String contentUrl() {
         return "/api/core/bitstreams/" + bitstream.getID() + "/content";
+    }
+
+    private String handleUrl() {
+        return "/api/core/bitstreams/handle/" + item.getHandle() + "/file.txt";
     }
 
     private String zipUrl() {

@@ -10,6 +10,7 @@ package org.dspace.app.rest.security;
 import static org.junit.Assert.assertNotNull;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.io.InputStream;
@@ -58,6 +59,7 @@ public class ClarinShibbolethSpecialGroupsIT extends AbstractControllerIntegrati
     private static final String IDP_TEST_EPERSON = "Test Idp";
 
     private EPerson clarinEperson;
+    private Item item;
     private Bitstream restrictedBitstream;
 
     @Autowired
@@ -94,7 +96,7 @@ public class ClarinShibbolethSpecialGroupsIT extends AbstractControllerIntegrati
         Collection collection = CollectionBuilder.createCollection(context, community)
                 .withName("Collection")
                 .build();
-        Item item = ItemBuilder.createItem(context, collection)
+        item = ItemBuilder.createItem(context, collection)
                 .withTitle("Item with a restricted bitstream")
                 .build();
         try (InputStream is = IOUtils.toInputStream("Restricted content", CharEncoding.UTF_8)) {
@@ -155,6 +157,17 @@ public class ClarinShibbolethSpecialGroupsIT extends AbstractControllerIntegrati
         // The restricted bitstream must still be readable with the refreshed token
         getClient(refreshedToken).perform(get("/api/core/bitstreams/" + restrictedBitstream.getID() + "/content"))
                 .andExpect(status().isOk());
+    }
+
+    /**
+     * The download by handle reads the file in a new context, which must keep the special groups too.
+     */
+    @Test
+    public void shouldDownloadRangeOfRestrictedBitstreamByHandleAfterShibLogin() throws Exception {
+        getClient(shibLogin()).perform(get("/api/core/bitstreams/handle/" + item.getHandle() + "/restricted.txt")
+                        .header("Range", "bytes=11-"))
+                .andExpect(status().isPartialContent())
+                .andExpect(content().string("content"));
     }
 
     private String shibLogin() throws Exception {
