@@ -9,9 +9,11 @@ package org.dspace.app.rest;
 
 import static org.dspace.app.rest.utils.ContextUtil.obtainContext;
 import static org.dspace.app.rest.utils.RegexUtils.REGEX_REQUESTMAPPING_IDENTIFIER_AS_UUID;
+import static org.dspace.core.Constants.CONTENT_BUNDLE_NAME;
 import static org.springframework.web.bind.annotation.RequestMethod.PUT;
 
 import java.io.IOException;
+import java.net.URI;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.UUID;
@@ -22,15 +24,15 @@ import jakarta.ws.rs.core.Response;
 import org.apache.catalina.connector.ClientAbortException;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
-import org.dspace.app.requestitem.RequestItem;
-import org.dspace.app.requestitem.service.RequestItemService;
 import org.dspace.app.rest.converter.ConverterService;
 import org.dspace.app.rest.exception.DSpaceBadRequestException;
 import org.dspace.app.rest.model.BitstreamRest;
 import org.dspace.app.rest.model.hateoas.BitstreamResource;
+import org.dspace.app.rest.security.ClarinBitstreamAccessTokenSecurityBean;
 import org.dspace.app.rest.utils.ContextUtil;
 import org.dspace.app.rest.utils.HttpHeadersInitializer;
 import org.dspace.app.rest.utils.Utils;
+import org.dspace.app.statistics.clarin.ClarinFileDownloadLogger;
 import org.dspace.authorize.AuthorizeException;
 import org.dspace.content.Bitstream;
 import org.dspace.content.BitstreamFormat;
@@ -41,10 +43,13 @@ import org.dspace.disseminate.service.CitationDocumentService;
 import org.dspace.eperson.EPerson;
 import org.dspace.services.ConfigurationService;
 import org.dspace.services.EventService;
+import org.dspace.storage.bitstore.S3BitStoreService;
+import org.dspace.storage.bitstore.service.S3DirectDownloadService;
 import org.dspace.usage.UsageEvent;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.rest.webmvc.ResourceNotFoundException;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PostAuthorize;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -95,13 +100,19 @@ public class BitstreamRestController {
     private ConfigurationService configurationService;
 
     @Autowired
-    private RequestItemService requestItemService;
+    private ClarinBitstreamAccessTokenSecurityBean clarinBitstreamAccessTokenSecurity;
 
     @Autowired
     ConverterService converter;
 
     @Autowired
     Utils utils;
+
+    @Autowired
+    private S3DirectDownloadService s3DirectDownloadService;
+
+    @Autowired
+    private S3BitStoreService s3BitStoreService;
 
     /**
      * Retrieve bitstream. An access token (created by request a copy for some files, if enabled) can optionally
@@ -116,7 +127,11 @@ public class BitstreamRestController {
      * @throws SQLException
      * @throws AuthorizeException
      */
-    @PreAuthorize("#accessToken != null|| hasPermission(#uuid, 'BITSTREAM', 'READ')")
+    // CLARIN: the access token is accepted only through clarinBitstreamAccessTokenSecurity. The token opens
+    // only bitstreams of the item of its request, and the CLARIN licence still applies. Do not restore the
+    // short-circuiting "or #accessToken != null".
+    @PreAuthorize("hasPermission(#uuid, 'BITSTREAM', 'READ') "
+        + "or @clarinBitstreamAccessTokenSecurity.canDownloadWithAccessToken(#uuid, #accessToken)")
     @RequestMapping( method = {RequestMethod.GET, RequestMethod.HEAD}, value = "content")
     public ResponseEntity retrieve(@PathVariable UUID uuid,
                                    @Parameter(value = "accessToken", required = false) String accessToken,
@@ -127,6 +142,26 @@ public class BitstreamRestController {
         Context context = ContextUtil.obtainContext(request);
         // Find bitstream
         Bitstream bit = bitstreamService.find(context, uuid);
+
+        // If an access token is found, immediately authenticate it if request a copy is enabled
+        // Though, if we do further "has to be loggd in requester" checks we'll have to check here anyway
+        // Even if eperson is not null and has access, we will treat this token as the primary means of
+        // authorizing bitstream download access
+        boolean authorizedByAccessToken = false;
+        // There may be a way of checking enabled in preauth
+        if (StringUtils.isNotBlank(accessToken) && requestACopyEnabled()) {
+            // Try authorize by token. An AuthorizeException will be thrown if the token is invalid, expired,
+            // for the wrong bitstream or item, does not match, or the CLARIN licence is not agreed
+            // (see ClarinBitstreamAccessTokenSecurityBean)
+            clarinBitstreamAccessTokenSecurity.authorizeAccessToken(context, bit, accessToken);
+            authorizedByAccessToken = true;
+            log.debug("Authorized access to bitstream {} by access token", bit.getID());
+        }
+        // If an authorization error was encountered it will be rethrown by this method even if the eperson
+        // could technically READ the bitstream normally. This is for consistency and clarify of usage - if we
+        // want a fallback we will need to reauthenticate as otherwise any eperson could have supplied a non-blank
+        // access token here
+
         if (bit == null || bit.isDeleted()) {
             response.sendError(HttpServletResponse.SC_NOT_FOUND);
             return null;
@@ -139,26 +174,6 @@ public class BitstreamRestController {
         BitstreamFormat format = bit.getFormat(context);
         String mimetype = format.getMIMEType();
         String name = getBitstreamName(bit, format);
-
-        // If an access token is found, immediately authenticate it if request a copy is enabled
-        // Though, if we do further "has to be loggd in requester" checks we'll have to check here anyway
-        // Even if eperson is not null and has access, we will treat this token as the primary means of
-        // authorizing bitstream download access
-        boolean authorizedByAccessToken = false;
-        // There may be a way of checking enabled in preauth
-        if (StringUtils.isNotBlank(accessToken) && requestACopyEnabled()) {
-            RequestItem requestItem = requestItemService.findByAccessToken(context, accessToken);
-            // Try authorize by token. An AuthorizeException will be thrown if the token is invalid, expired,
-            // for the wrong bitstream, or does not match (see RequestItemService)
-            requestItemService.authorizeAccessByAccessToken(context, requestItem, bit, accessToken);
-            authorizedByAccessToken = true;
-            log.debug("Authorize access by token={} bitstream={}", accessToken, bit.getID());
-        }
-        // If an authorization error was encountered it will be rethrown by this method even if the eperson
-        // could technically READ the bitstream normally. This is for consistency and clarify of usage - if we
-        // want a fallback we will need to reauthenticate as otherwise any eperson could have supplied a non-blank
-        // access token here
-
         if (StringUtils.isBlank(request.getHeader("Range"))) {
             //We only log a download request when serving a request without Range header. This is because
             //a browser always sends a regular request first to check for Range support.
@@ -168,6 +183,7 @@ public class BitstreamRestController {
                     request,
                     context,
                     bit));
+            ClarinFileDownloadLogger.logFile(context, bit);
         }
 
         // Begin actual bitstream delivery
@@ -175,6 +191,11 @@ public class BitstreamRestController {
             // Check if a citation coverpage is valid for this download
             long filesize = bit.getSizeBytes();
             Boolean citationEnabledForBitstream = citationDocumentService.isCitationEnabledForBitstream(bit, context);
+
+            // Only ORIGINAL bundle files are redirected; a redirect breaks bundles the UI reads back itself.
+            // Resolved here because reading the bundles needs the context, closed further down.
+            boolean redirectToS3 = isS3DirectDownload(bit) && bit.getBundles().stream()
+                    .anyMatch(bundle -> CONTENT_BUNDLE_NAME.equals(bundle.getName()));
 
 
 
@@ -230,6 +251,10 @@ public class BitstreamRestController {
             if (httpHeadersInitializer.isValid()) {
                 HttpHeaders httpHeaders = httpHeadersInitializer.initialiseHeaders();
 
+                if (redirectToS3) {
+                    return redirectToS3DownloadUrl(httpHeaders, name, bit.getInternalId(), response);
+                }
+
                 if (RequestMethod.HEAD.name().equals(request.getMethod())) {
                     log.debug("HEAD request - no response body");
                     return ResponseEntity.ok().headers(httpHeaders).build();
@@ -245,6 +270,51 @@ public class BitstreamRestController {
             throw e;
         }
         return null;
+    }
+
+    private boolean isS3DirectDownload(Bitstream bitstream) {
+        // store 0 is the local assetstore, S3 does not have its files
+        return bitstream.getStoreNumber() != 0
+                && configurationService.getBooleanProperty("s3.download.direct.enabled")
+                && configurationService.getBooleanProperty("assetstore.s3.enabled");
+    }
+
+    /** Answer with a 302 to a presigned S3 URL instead of streaming the file through this backend. */
+    private ResponseEntity redirectToS3DownloadUrl(HttpHeaders httpHeaders, String bitName, String bitInternalId,
+                                                   HttpServletResponse response) throws IOException {
+        try {
+            String bucket = configurationService.getProperty("assetstore.s3.bucketName", "");
+            if (StringUtils.isBlank(bucket)) {
+                throw new IllegalStateException("S3 bucket name is not configured");
+            }
+
+            String bitstreamPath = s3BitStoreService.getFullKey(bitInternalId);
+            if (StringUtils.isBlank(bitstreamPath)) {
+                throw new IllegalStateException("Failed to get bitstream path for internal ID: " + bitInternalId);
+            }
+
+            int expirationTime = configurationService.getIntProperty("s3.download.direct.expiration", 3600);
+            // Serve the same Content-Disposition the non-redirect path would have sent, so that enabling
+            // direct downloads does not silently turn every inline preview into a forced download.
+            String contentDisposition = httpHeaders.getFirst(HttpHeaders.CONTENT_DISPOSITION);
+            String presignedUrl = s3DirectDownloadService.generatePresignedUrl(
+                    bucket, bitstreamPath, expirationTime, bitName, contentDisposition,
+                    httpHeaders.getFirst(HttpHeaders.CONTENT_TYPE));
+
+            if (StringUtils.isBlank(presignedUrl)) {
+                throw new IllegalStateException("Failed to generate presigned URL for bitstream: " + bitInternalId);
+            }
+
+            httpHeaders.setLocation(URI.create(presignedUrl));
+            // The redirect has no body. With the length of the file here the client waits for one.
+            httpHeaders.remove(HttpHeaders.CONTENT_LENGTH);
+            return ResponseEntity.status(HttpStatus.FOUND).headers(httpHeaders).build();
+        } catch (Exception e) {
+            log.error("Error generating S3 presigned URL for bitstream: {}", bitInternalId, e);
+            response.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
+                    "The file could not be downloaded from the storage.");
+            return null;
+        }
     }
 
     /**
@@ -340,12 +410,13 @@ public class BitstreamRestController {
      * @param request  The request object
      * @return The wrapped resource containing the bitstream which in turn contains the bitstream format
      * @throws SQLException       If something goes wrong in the database
+     * @throws AuthorizeException If the user is not allowed to change the bitstream
      */
     @RequestMapping(method = PUT, consumes = {"text/uri-list"}, value = "format")
     @PreAuthorize("hasPermission(#uuid, 'BITSTREAM','WRITE')")
     @PostAuthorize("returnObject != null")
     public BitstreamResource updateBitstreamFormat(@PathVariable UUID uuid,
-                                                   HttpServletRequest request) throws SQLException {
+                                                   HttpServletRequest request) throws SQLException, AuthorizeException {
 
         Context context = obtainContext(request);
 
@@ -365,6 +436,7 @@ public class BitstreamRestController {
         }
 
         bitstream.setFormat(context, bitstreamFormat);
+        bitstreamService.update(context, bitstream);
 
         context.commit();
 

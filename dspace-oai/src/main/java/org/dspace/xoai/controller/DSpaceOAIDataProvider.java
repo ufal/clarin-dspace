@@ -38,7 +38,9 @@ import jakarta.annotation.PostConstruct;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.apache.commons.lang3.BooleanUtils;
 import org.apache.logging.log4j.Logger;
+import org.dspace.app.statistics.clarin.ClarinMatomoOAITracker;
 import org.dspace.core.Context;
 import org.dspace.services.ConfigurationService;
 import org.dspace.xoai.services.api.cache.XOAICacheService;
@@ -89,6 +91,8 @@ public class DSpaceOAIDataProvider {
     SetRepositoryResolver setRepositoryResolver;
     @Autowired
     ConfigurationService configurationService;
+    @Autowired
+    ClarinMatomoOAITracker matomoOAITracker;
 
     private DSpaceResumptionTokenFormatter resumptionTokenFormat = new DSpaceResumptionTokenFormatter();
 
@@ -135,6 +139,11 @@ public class DSpaceOAIDataProvider {
     public String contextAction(Model model, HttpServletRequest request, HttpServletResponse response,
             @PathVariable("context") String xoaiContext)
             throws IOException, ServletException, TransformerException {
+        // Track OAI statistics
+        if (BooleanUtils.isTrue(configurationService.getBooleanProperty("matomo.track.enabled"))) {
+            matomoOAITracker.trackOAIStatistics(request);
+        }
+
         Context context = null;
         try {
             request.setCharacterEncoding("UTF-8");
@@ -152,7 +161,9 @@ public class DSpaceOAIDataProvider {
             OAIRequestParameters parameters = new OAIRequestParameters(buildParametersMap(request));
 
             boolean shouldServeAsHTML = false;
-            List<MediaType> acceptMediaTypes = MediaType.parseMediaTypes(request.getHeader("Accept"));
+            // q=0 marks a type the client does not accept
+            List<MediaType> acceptMediaTypes = MediaType.parseMediaTypes(request.getHeader("Accept")).stream()
+                    .filter(type -> type.getQualityValue() > 0).toList();
             if (htmlTransformerFactory != null) {
                 response.addHeader("Vary", "Accept");
                 for (MediaType acceptMediaType : acceptMediaTypes) {
@@ -160,7 +171,9 @@ public class DSpaceOAIDataProvider {
                             acceptMediaType.includes(MediaType.APPLICATION_XML)) {
                         break;
                     } else if (acceptMediaType.includes(MediaType.TEXT_HTML)) {
-                        shouldServeAsHTML = true;
+                        // Harvesters may accept HTML too (the default of Java does), only browsers ask for XHTML
+                        shouldServeAsHTML = acceptMediaTypes.stream()
+                                .anyMatch(MediaType.APPLICATION_XHTML_XML::equalsTypeAndSubtype);
                     }
                 }
             }
@@ -226,6 +239,9 @@ public class DSpaceOAIDataProvider {
             closeContext(context);
             response.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
                                "Unexpected error while writing the output. For more information visit the log files.");
+        } catch (Exception e) {
+            log.error("Unexpected exception e: " + e.toString());
+
         } finally {
             closeContext(context);
         }

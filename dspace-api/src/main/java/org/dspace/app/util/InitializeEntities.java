@@ -123,10 +123,11 @@ public class InitializeEntities {
      * @throws AuthorizeException  If the script user fails to authorize while inserting relationship types
      */
     private void run(String fileLocation) throws SQLException, AuthorizeException {
-        Context context = new Context();
-        context.turnOffAuthorisationSystem();
-        this.parseXMLToRelations(context, fileLocation);
-        context.complete();
+        try (Context context = new Context()) {
+            context.turnOffAuthorisationSystem();
+            this.parseXMLToRelations(context, fileLocation);
+            context.complete();
+        }
     }
 
     /**
@@ -138,9 +139,13 @@ public class InitializeEntities {
     private void parseXMLToRelations(Context context, String fileLocation) throws AuthorizeException {
         try {
             File fXmlFile = new File(fileLocation);
+            String inputFileDir = fXmlFile.toPath().toAbsolutePath().normalize().getParent().toString();
+
             // This XML builder will allow external entities, so the relationship types XML should
-            // be considered trusted by administrators
-            DocumentBuilder dBuilder = XMLUtils.getTrustedDocumentBuilder();
+            // be considered trusted by administrators. However, it will
+            // restrict them to be within the directory that the
+            // current input form XML file exists (or a sub-directory)
+            DocumentBuilder dBuilder = XMLUtils.getTrustedDocumentBuilder(inputFileDir);
             Document doc = dBuilder.parse(fXmlFile);
 
             doc.getDocumentElement().normalize();
@@ -212,7 +217,7 @@ public class InitializeEntities {
                 }
             }
         } catch (ParserConfigurationException | SAXException | IOException | SQLException e) {
-            log.error("An error occurred while parsing the XML file to relations", e);
+            throw new IllegalStateException("Failed to parse relationship types from " + fileLocation, e);
         }
     }
 

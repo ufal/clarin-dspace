@@ -7,7 +7,10 @@
  */
 package org.dspace.matomo.client;
 
+import static org.junit.Assert.assertEquals;
+
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 
 import org.apache.http.StatusLine;
@@ -15,6 +18,11 @@ import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpPost;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import org.dspace.AbstractUnitTest;
 import org.dspace.matomo.exception.MatomoClientException;
 import org.dspace.matomo.model.MatomoRequestDetails;
@@ -140,5 +148,52 @@ public class MatomoClientImplTest extends AbstractUnitTest {
         this.matomoClient.sendDetails(List.of(details));
     }
 
+    @Test
+    public void testErrorMessageOfRefusedRequest() throws IOException {
+        List<String> lines = logOfResponse(200, "refused");
 
+        assertEquals(List.of("Unable to track the events on Matomo, response was: refused"), lines);
+    }
+
+    @Test
+    public void testErrorMessageOfFailedRequest() throws IOException {
+        List<String> lines = logOfResponse(500, "error");
+
+        assertEquals(List.of("Cannot register the event on Matomo, RESPONSE: Status 500. Content: error"), lines);
+    }
+
+    /**
+     * Sends a request with a visitor IP and returns the lines logged for the given Matomo response.
+     */
+    private List<String> logOfResponse(int status, String content) throws IOException {
+        Mockito.when(builder.buildJSON(Mockito.any()))
+               .thenReturn("{'token_auth': 'custom-token', 'requests': ['?a=b&cip=192.0.2.1']}");
+        StatusLine statusLine = Mockito.mock(StatusLine.class);
+        Mockito.when(statusLine.getStatusCode()).thenReturn(status);
+        Mockito.when(response.getStatusLine()).thenReturn(statusLine);
+        Mockito.when(response.getEntity()).thenReturn(new StringEntity(content));
+        Mockito.when(httpClient.execute(Mockito.any(HttpPost.class))).thenReturn(response);
+
+        List<String> lines = new ArrayList<>();
+        AbstractAppender appender = new AbstractAppender("test", null, null, true, Property.EMPTY_ARRAY) {
+            @Override
+            public void append(LogEvent event) {
+                lines.add(event.getMessage().getFormattedMessage());
+            }
+        };
+        appender.start();
+        Logger logger = (Logger) LogManager.getLogger(MatomoClientImpl.class);
+        logger.addAppender(appender);
+        try {
+            matomoClient.sendDetails(new MatomoRequestDetails().addParameter("a", "b"));
+        } catch (MatomoClientException e) {
+            // A failed request also throws, testFailSingleRequest checks that
+            if (status < 300) {
+                throw e;
+            }
+        } finally {
+            logger.removeAppender(appender);
+        }
+        return lines;
+    }
 }

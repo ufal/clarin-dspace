@@ -135,8 +135,39 @@ public class SubmissionFormsControllerIT extends AbstractControllerIntegrationTe
     }
 
     @Test
-    public void findTraditionalPageOneWithNewlyCreatedAccountTest() throws Exception {
+    public void testDoNotShowAdminInputFielToUser() throws Exception {
         String token = getAuthToken(eperson.getEmail(), password);
+        getClient(token).perform(get("/api/config/submissionforms/traditionalpageone"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType(contentType))
+                .andExpect(jsonPath("$.id", is("traditionalpageone")))
+                .andExpect(jsonPath("$.name", is("traditionalpageone")))
+                .andExpect(jsonPath("$.type", is("submissionform")))
+                .andExpect(jsonPath("$._links.self.href", Matchers
+                        .startsWith(REST_SERVER_URL + "config/submissionforms/traditionalpageone")))
+                .andExpect(jsonPath("$.rows[11].fields", hasSize(0)));
+    }
+
+    @Test
+    public void testShowAdminInputFielToAdmin() throws Exception {
+        String token = getAuthToken(admin.getEmail(), password);
+        getClient(token).perform(get("/api/config/submissionforms/traditionalpageone"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType(contentType))
+                .andExpect(jsonPath("$.id", is("traditionalpageone")))
+                .andExpect(jsonPath("$.name", is("traditionalpageone")))
+                .andExpect(jsonPath("$.type", is("submissionform")))
+                .andExpect(jsonPath("$._links.self.href", Matchers
+                        .startsWith(REST_SERVER_URL + "config/submissionforms/traditionalpageone")))
+                .andExpect(jsonPath("$.rows[11].fields", contains(
+                        SubmissionFormFieldMatcher.matchFormFieldDefinition("onebox",
+                                "Are you going to upload cmdi file? (Admin only field)", null, null, true,
+                                "Indicate whether you will upload cmdi file in the next step.", "local.hasCMDI"))));
+    }
+
+    @Test
+    public void findTraditionalPageOneWithNewlyCreatedAccountTest() throws Exception {
+        String token = getAuthToken(admin.getEmail(), password);
         getClient(token).perform(get("/api/config/submissionforms/traditionalpageone"))
                    .andExpect(status().isOk())
                    .andExpect(content().contentType(contentType))

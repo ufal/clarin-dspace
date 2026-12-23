@@ -9,17 +9,26 @@ package org.dspace.versioning;
 
 import java.io.IOException;
 import java.sql.SQLException;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.stream.Collectors;
 
 import org.apache.logging.log4j.Logger;
 import org.dspace.authorize.AuthorizeException;
 import org.dspace.authorize.ResourcePolicy;
 import org.dspace.content.Item;
+import org.dspace.content.MetadataSchemaEnum;
+import org.dspace.content.MetadataValue;
 import org.dspace.content.Relationship;
 import org.dspace.content.WorkspaceItem;
+import org.dspace.content.clarin.ClarinLicense;
 import org.dspace.content.service.RelationshipService;
 import org.dspace.content.service.WorkspaceItemService;
+import org.dspace.content.service.clarin.ClarinLicenseService;
+import org.dspace.core.Constants;
 import org.dspace.core.Context;
+import org.dspace.event.Event;
 import org.dspace.identifier.IdentifierException;
 import org.dspace.identifier.service.IdentifierService;
 import org.dspace.versioning.service.VersionHistoryService;
@@ -35,6 +44,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 public class DefaultItemVersionProvider extends AbstractVersionProvider implements ItemVersionProvider {
 
     Logger log = org.apache.logging.log4j.LogManager.getLogger(DefaultItemVersionProvider.class);
+    private static final String UNTITLED = "Untitled"; // Default title for items without a name
+    private static final List<String> LINK_QUALIFIERS = List.of("replaces", "isreplacedby");
 
     @Autowired(required = true)
     protected WorkspaceItemService workspaceItemService;
@@ -48,6 +59,8 @@ public class DefaultItemVersionProvider extends AbstractVersionProvider implemen
     protected IdentifierService identifierService;
     @Autowired(required = true)
     protected RelationshipService relationshipService;
+    @Autowired(required = true)
+    protected ClarinLicenseService clarinLicenseService;
 
     @Override
     public Item createNewItemAndAddItInWorkspace(Context context, Item nativeItem) {
@@ -67,6 +80,8 @@ public class DefaultItemVersionProvider extends AbstractVersionProvider implemen
     public void deleteVersionedItem(Context c, Version versionToDelete, VersionHistory history)
         throws SQLException {
         try {
+            removeLinksToDeletedItem(c, versionToDelete, history);
+
             // if versionToDelete is the current version we have to reinstate the previous version
             // and reset canonical
             if (versionHistoryService.isLastVersion(c, history, versionToDelete)
@@ -83,6 +98,11 @@ public class DefaultItemVersionProvider extends AbstractVersionProvider implemen
                     || workflowItemService.findByItem(c, versionToDelete.getItem()) != null) {
                     item.setArchived(true);
                     itemService.update(c, item);
+                } else {
+                    // The previous version stayed archived (versioning.unarchive.previous.version = false),
+                    // but Solr still marks it as an old version, so reindex it.
+                    c.addEvent(new Event(Event.MODIFY, Constants.ITEM, item.getID(), null,
+                                         itemService.getIdentifiers(c, item)));
                 }
             }
 
@@ -92,6 +112,43 @@ public class DefaultItemVersionProvider extends AbstractVersionProvider implemen
             identifierService.delete(c, itemToDelete);
         } catch (SQLException | AuthorizeException | IdentifierException e) {
             throw new RuntimeException(e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Remove the dc.relation.replaces and dc.relation.isreplacedby links to the item being deleted
+     * from the other versions of its history.
+     */
+    private void removeLinksToDeletedItem(Context c, Version versionToDelete, VersionHistory history)
+        throws SQLException, AuthorizeException {
+        Item deleted = versionToDelete.getItem();
+        // the links are made from the first dc.identifier.uri
+        String uri = itemService.getMetadataFirstValue(deleted, "dc", "identifier", "uri", Item.ANY);
+        if (uri == null) {
+            return;
+        }
+        for (Version version : versioningService.getVersionsByHistory(c, history)) {
+            Item item = version.getItem();
+            if (item != null && !item.equals(deleted)) {
+                removeLinks(c, item, uri);
+            }
+        }
+    }
+
+    private void removeLinks(Context c, Item item, String uri) throws SQLException, AuthorizeException {
+        List<MetadataValue> links = LINK_QUALIFIERS.stream()
+            .flatMap(qualifier -> itemService.getMetadata(item, "dc", "relation", qualifier, Item.ANY).stream())
+            .filter(link -> uri.equals(link.getValue()))
+            .collect(Collectors.toList());
+        if (links.isEmpty()) {
+            return;
+        }
+        itemService.removeMetadataValues(c, item, links);
+        c.turnOffAuthorisationSystem();
+        try {
+            itemService.update(c, item);
+        } finally {
+            c.restoreAuthSystemState();
         }
     }
 
@@ -106,6 +163,18 @@ public class DefaultItemVersionProvider extends AbstractVersionProvider implemen
     public Item updateItemState(Context c, Item itemNew, Item previousItem) {
         try {
             copyMetadata(c, itemNew, previousItem);
+            // The new files get the license which is named in the metadata, so write there the current one
+            ClarinLicense clarinLicense = clarinLicenseService.findByItem(c, previousItem);
+            if (clarinLicense == null) {
+                // the files have different licenses, so the new version gets the strictest one
+                clarinLicense = clarinLicenseService.findStrictestFileLicense(c, previousItem);
+            }
+            if (clarinLicense != null) {
+                itemService.clearMetadata(c, itemNew, "dc", "rights", null, Item.ANY);
+                itemService.clearMetadata(c, itemNew, "dc", "rights", "uri", Item.ANY);
+                itemService.clearMetadata(c, itemNew, "dc", "rights", "label", Item.ANY);
+                clarinLicenseService.addLicenseMetadataToItem(c, clarinLicense, itemNew);
+            }
             copyRelationships(c, itemNew, previousItem);
             createBundlesAndAddBitstreams(c, itemNew, previousItem);
             try {
@@ -122,6 +191,22 @@ public class DefaultItemVersionProvider extends AbstractVersionProvider implemen
             List<ResourcePolicy> policies =
                 authorizeService.findPoliciesByDSOAndType(c, previousItem, ResourcePolicy.TYPE_CUSTOM);
             authorizeService.addPolicies(c, policies, itemNew);
+
+            // Add metadata `dc.relation.replaces` to the new item. The metadata `dc.relation.isreplacedby`
+            // are added to the previous item in the VersionRestRepository.
+            manageRelationMetadata(c, itemNew, previousItem);
+
+            DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd");
+            String formattedDate = LocalDate.now().format(formatter);
+            String itemName = itemNew.getName();
+            if (itemName == null) {
+                itemName = UNTITLED;
+            }
+            String titleWithDate = itemName + " (" + formattedDate + ")";
+            // Set the item's title with the formatted date appended
+            itemService.setMetadataSingleValue(c, itemNew, MetadataSchemaEnum.DC.getName(),
+                    "title", null, Item.ANY, titleWithDate);
+
             itemService.update(c, itemNew);
             return itemNew;
         } catch (IOException | SQLException | AuthorizeException e) {
@@ -138,6 +223,21 @@ public class DefaultItemVersionProvider extends AbstractVersionProvider implemen
      * @param newItem the new version of the item.
      * @param oldItem the old version of the item.
      */
+    /**
+     * Add metadata `dc.relation.replaces` to the new item.
+     */
+    private void manageRelationMetadata(Context c, Item itemNew, Item previousItem) throws SQLException {
+        // Remove copied `dc.relation.replaces` metadata for the new item.
+        itemService.clearMetadata(c, itemNew, "dc", "relation", "replaces", Item.ANY);
+
+        // Add metadata `dc.relation.replaces` to the new item.
+        // The metadata value is: `dc.identifier.uri` from the previous item.
+        String identifierUriPrevItem = itemService.getMetadataFirstValue(previousItem, "dc",
+                "identifier","uri", Item.ANY);
+        itemService.addMetadata(c, itemNew, "dc", "relation", "replaces", null,
+                identifierUriPrevItem);
+    }
+
     protected void copyRelationships(
         Context context, Item newItem, Item oldItem
     ) throws SQLException, AuthorizeException {

@@ -19,12 +19,15 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.MalformedURLException;
 import java.net.URISyntaxException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.SQLException;
 import java.text.ParseException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Iterator;
+import java.util.Properties;
 
 import org.dspace.AbstractUnitTest;
 import org.dspace.app.requestitem.factory.RequestItemServiceFactory;
@@ -97,6 +100,7 @@ public class RequestItemTest extends AbstractUnitTest {
         requestItemService = RequestItemServiceFactory.getInstance().getRequestItemService();
         bitstreamService = ContentServiceFactory.getInstance().getBitstreamService();
         configurationService.setProperty("mail.server.disabled", "false");
+        configurationService.setProperty("request.item.grant.link.filesize", 0);
 
         try {
             context = new Context();
@@ -128,6 +132,7 @@ public class RequestItemTest extends AbstractUnitTest {
 
     @Test
     public void testAccessTokenGenerationWithLargeFile() throws Exception {
+        configurationService.setProperty("request.item.grant.link.filesize", 20);
         // Create large bitstream over threshold
         byte[] bytes = new byte[21 * 1024 * 1024]; // 21MB
         InputStream is = new ByteArrayInputStream(bytes);
@@ -145,8 +150,31 @@ public class RequestItemTest extends AbstractUnitTest {
     }
 
     @Test
+    public void testAccessTokenGenerationByDefault() throws Exception {
+        // With the default settings every file is sent as a link
+        Properties defaults = new Properties();
+        try (InputStream is = Files.newInputStream(
+                Path.of(configurationService.getProperty("dspace.dir"), "config", "modules", "requestitem.cfg"))) {
+            defaults.load(is);
+        }
+        configurationService.setProperty("request.item.grant.link.filesize",
+                defaults.getProperty("request.item.grant.link.filesize"));
+        RequestItem request = RequestItemBuilder
+                .createRequestItem(context, item, bitstream)
+                .build();
+        assertNotNull("Request token should not be null", request.getAccess_token());
+
+        RequestItem allFilesRequest = RequestItemBuilder
+                .createRequestItem(context, item, null)
+                .withAllFiles(true)
+                .build();
+        assertNotNull("Request token should not be null", allFilesRequest.getAccess_token());
+    }
+
+    @Test
     public void testAccessTokenGenerationWithSmallFile() throws Exception {
-        // Create small file under the default threshold of 20MB
+        configurationService.setProperty("request.item.grant.link.filesize", 20);
+        // Create small file under the threshold of 20MB
         byte[] bytes = new byte[1 * 1024 * 1024]; // 1MB
         InputStream is = new ByteArrayInputStream(bytes);
         Bitstream smallBitstream = BitstreamBuilder
@@ -161,6 +189,18 @@ public class RequestItemTest extends AbstractUnitTest {
         // Since we are under the threshold, the token should be null and
         // the item will be sent via email attachment
         assertNull("Request token should be null", request.getAccess_token());
+        requestItemService.addAccessTokenIfSentAsLink(context, request);
+        assertNull("Request token should be null", request.getAccess_token());
+
+        // The same request is sent as a link once the settings ask for it
+        configurationService.setProperty("request.item.grant.link.filesize", 0);
+        requestItemService.addAccessTokenIfSentAsLink(context, request);
+        String accessToken = request.getAccess_token();
+        assertNotNull("Request token should not be null", accessToken);
+
+        // The token that the approver saw does not change any more
+        requestItemService.addAccessTokenIfSentAsLink(context, request);
+        assertEquals(accessToken, request.getAccess_token());
     }
 
     @Test

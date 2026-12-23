@@ -12,6 +12,7 @@ import static com.jayway.jsonpath.matchers.JsonPathMatchers.hasJsonPath;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.Assert.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
@@ -23,6 +24,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import java.io.InputStream;
 import java.nio.charset.Charset;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -55,6 +59,7 @@ import org.dspace.content.Collection;
 import org.dspace.content.Community;
 import org.dspace.content.Item;
 import org.dspace.content.WorkspaceItem;
+import org.dspace.content.service.ItemService;
 import org.dspace.eperson.EPerson;
 import org.dspace.services.ConfigurationService;
 import org.dspace.xmlworkflow.factory.XmlWorkflowFactory;
@@ -76,6 +81,9 @@ public class WorkflowItemRestRepositoryIT extends AbstractControllerIntegrationT
 
     @Autowired
     private ConfigurationService configurationService;
+
+    @Autowired
+    private ItemService itemService;
 
     @Autowired
     private XmlWorkflowFactory xmlWorkflowFactory;
@@ -754,6 +762,56 @@ public class WorkflowItemRestRepositoryIT extends AbstractControllerIntegrationT
 
     @Test
     /**
+     * A reviewer with a claimed task has DELETE on the item, but must not be able to expunge or abort it
+     *
+     * @throws Exception
+     */
+    public void deleteOneWithExpungeByReviewerForbiddenTest() throws Exception {
+        context.turnOffAuthorisationSystem();
+
+        parentCommunity = CommunityBuilder.createCommunity(context)
+                                          .withName("Parent Community")
+                                          .build();
+        EPerson reviewer = EPersonBuilder.createEPerson(context)
+                .withEmail("reviewer@example.com")
+                .withPassword(password)
+                .build();
+        Collection col1 = CollectionBuilder.createCollection(context, parentCommunity).withName("Collection 1")
+                .withWorkflowGroup(1, reviewer).build();
+
+        EPerson submitter = EPersonBuilder.createEPerson(context)
+                .withEmail("submitter@example.com")
+                .withPassword(password)
+                .build();
+        context.setCurrentUser(submitter);
+
+        ClaimedTask claimedTask = ClaimedTaskBuilder.createClaimedTask(context, col1, reviewer)
+                .withTitle("Workflow Item 1")
+                .build();
+        XmlWorkflowItem witem = claimedTask.getWorkflowItem();
+        Item item = witem.getItem();
+
+        context.restoreAuthSystemState();
+
+        String reviewerToken = getAuthToken(reviewer.getEmail(), password);
+        String adminToken = getAuthToken(admin.getEmail(), password);
+
+        getClient(reviewerToken).perform(delete("/api/workflow/workflowitems/" + witem.getID() + "?expunge=true"))
+                    .andExpect(status().isForbidden());
+
+        getClient(reviewerToken).perform(delete("/api/workflow/workflowitems/" + witem.getID()))
+                    .andExpect(status().isForbidden());
+
+        // the workflowitem and its item should still exist
+        getClient(adminToken).perform(get("/api/workflow/workflowitems/" + witem.getID()))
+                   .andExpect(status().isOk());
+
+        getClient(adminToken).perform(get("/api/core/items/" + item.getID()))
+                   .andExpect(status().isOk());
+    }
+
+    @Test
+    /**
      * Test the deposit of a workspaceitem POSTing to the resource workflowitems collection endpoint a workspaceitem (as
      * uri-list) in a collection without workflow. This corresponds to the deposit action done by the submitter.
      *
@@ -815,12 +873,10 @@ public class WorkflowItemRestRepositoryIT extends AbstractControllerIntegrationT
         AtomicReference<Integer> idRef = new AtomicReference<Integer>();
         try {
             //** GIVEN **
-            //1. A community with one collection.
+            //1. A community with two collections.
             parentCommunity = CommunityBuilder.createCommunity(context)
                                               .withName("Parent Community")
                                               .build();
-            Collection col1 = CollectionBuilder.createCollection(context, parentCommunity).withName("Collection 1")
-                    .withWorkflowGroup(1, admin).build();
 
             //2. create a normal user to use as submitter
             EPerson submitter = EPersonBuilder.createEPerson(context)
@@ -828,10 +884,24 @@ public class WorkflowItemRestRepositoryIT extends AbstractControllerIntegrationT
                     .withPassword("dspace")
                     .build();
 
+            // the submitter is allowed to deposit in col1 (reviewers configured)
+            Collection col1 = CollectionBuilder.createCollection(context, parentCommunity).withName("Collection 1")
+                    .withSubmitterGroup(submitter)
+                    .withWorkflowGroup(1, admin).build();
+            // the submitter is not allowed to deposit in col2 (only admin can submit)
+            Collection col2 = CollectionBuilder.createCollection(context, parentCommunity).withName("Collection 2")
+                    .withSubmitterGroup(admin).build();
+
             context.setCurrentUser(submitter);
 
             //3. a workspace item
-            WorkspaceItem wsitem = WorkspaceItemBuilder.createWorkspaceItem(context, col1)
+            WorkspaceItem wsitem1 = WorkspaceItemBuilder.createWorkspaceItem(context, col1)
+                    .withTitle("Submission Item")
+                    .withIssueDate("2017-10-17")
+                    .grantLicense()
+                    .build();
+            // 4. a workspace item in an unauthorized collection
+            WorkspaceItem wsitem2 = WorkspaceItemBuilder.createWorkspaceItem(context, col2)
                     .withTitle("Submission Item")
                     .withIssueDate("2017-10-17")
                     .grantLicense()
@@ -842,10 +912,17 @@ public class WorkflowItemRestRepositoryIT extends AbstractControllerIntegrationT
             // get the submitter auth token
             String authToken = getAuthToken(submitter.getEmail(), "dspace");
 
+            // Test aunauthorized submission
+            getClient(authToken)
+                .perform(post(BASE_REST_SERVER_URL + "/api/workflow/workflowitems")
+                    .content("/api/submission/workspaceitems/" + wsitem2.getID())
+                    .contentType(textUriContentType))
+                .andExpect(status().isForbidden());
+
             // submit the workspaceitem to start the workflow
             getClient(authToken)
                     .perform(post(BASE_REST_SERVER_URL + "/api/workflow/workflowitems")
-                            .content("/api/submission/workspaceitems/" + wsitem.getID())
+                            .content("/api/submission/workspaceitems/" + wsitem1.getID())
                             .contentType(textUriContentType))
                     .andExpect(status().isCreated())
                     .andExpect(jsonPath("$",
@@ -1958,6 +2035,7 @@ public class WorkflowItemRestRepositoryIT extends AbstractControllerIntegrationT
 
         Collection collection1 = CollectionBuilder.createCollection(context, parentCommunity)
                                                   .withName("Collection 1")
+                                                  .withSubmitterGroup(submitter)
                                                   .withWorkflowGroup(1, reviewer1)
                                                   .build();
 
@@ -2095,6 +2173,7 @@ public class WorkflowItemRestRepositoryIT extends AbstractControllerIntegrationT
 
         Collection collection1 = CollectionBuilder.createCollection(context, parentCommunity)
                                                   .withName("Collection 1")
+                                                  .withSubmitterGroup(submitter)
                                                   .withWorkflowGroup(1, reviewer1)
                                                   .build();
 
@@ -2266,4 +2345,77 @@ public class WorkflowItemRestRepositoryIT extends AbstractControllerIntegrationT
             .andExpect(jsonPath("$.sections.upload-no-required-metadata.files",hasSize(0)));
     }
 
+
+    @Test
+    public void patchEmbargoTest() throws Exception {
+        context.turnOffAuthorisationSystem();
+
+        //** GIVEN **
+        //1. A community with one collection.
+        parentCommunity = CommunityBuilder.createCommunity(context)
+                .withName("Parent Community")
+                .build();
+        Collection col1 = CollectionBuilder.createCollection(context, parentCommunity).withName("Collection 1")
+                .withWorkflowGroup(2, eperson).build();
+
+        //2. create a normal user to use as submitter
+        EPerson submitter = EPersonBuilder.createEPerson(context)
+                .withEmail("submitter@example.com")
+                .withPassword("dspace")
+                .build();
+
+        context.setCurrentUser(submitter);
+
+        //3. a claimed task with workflow item in edit step
+        ClaimedTask claimedTask = ClaimedTaskBuilder.createClaimedTask(context, col1, eperson)
+                .withTitle("Workflow Item 1")
+                .withIssueDate("2017-10-17")
+                .withAuthor("Smith, Donald").withAuthor("Doe, John")
+                .withSubject("ExtraEntry")
+                .build();
+        claimedTask.setStepID("editstep");
+        claimedTask.setActionID("editaction");
+
+        XmlWorkflowItem witem = claimedTask.getWorkflowItem();
+
+        String bitstreamContent = "0123456789";
+        try (InputStream is = IOUtils.toInputStream(bitstreamContent, Charset.defaultCharset())) {
+
+            Bitstream bitstream = BitstreamBuilder.createBitstream(context, witem.getItem(), is)
+                    .withName("Test bitstream")
+                    .withDescription("This is a bitstream to test range requests")
+                    .withMimeType("text/plain")
+                    .build();
+        }
+
+        context.restoreAuthSystemState();
+
+        String authToken = getAuthToken(eperson.getEmail(), password);
+
+        List<Operation> operations = new ArrayList<Operation>();
+        Map<String, String> embargoValue = new HashMap<String, String>();
+        embargoValue.put("name", "embargo");
+        ZonedDateTime embargoDate = ZonedDateTime.now(ZoneOffset.UTC).plusDays(1);
+        String formattedDate = embargoDate.format(DateTimeFormatter.ISO_INSTANT);
+        embargoValue.put("startDate", formattedDate);
+        List<Map<String, String>> embargoArray = new ArrayList<>();
+        embargoArray.add(embargoValue);
+        operations.add(new AddOperation("/sections/upload/files/0/accessConditions", embargoArray));
+
+        String patchBody = getPatchContent(operations);
+
+        getClient(authToken).perform(patch("/api/workflow/workflowitems/" + witem.getID())
+                        .content(patchBody)
+                        .contentType(MediaType.APPLICATION_JSON_PATCH_JSON))
+                .andExpect(status().isOk());
+
+        Item item = itemService.find(context, witem.getItem().getID());
+        boolean hasEmbargoProvenance = item.getMetadata().stream()
+                .anyMatch(metadataValue ->
+                        "dc.description.provenance".equals(metadataValue.getMetadataField().toString('.')) &&
+                                metadataValue.getValue() != null &&
+                                metadataValue.getValue().toLowerCase().contains("embargo")
+                );
+        assertTrue("The item should have provenance metadata containing 'embargo'.", hasEmbargoProvenance);
+    }
 }

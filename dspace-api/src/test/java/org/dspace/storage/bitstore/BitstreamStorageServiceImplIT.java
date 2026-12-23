@@ -10,7 +10,10 @@ package org.dspace.storage.bitstore;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.fail;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -31,6 +34,8 @@ import org.dspace.content.Item;
 import org.dspace.content.factory.ContentServiceFactory;
 import org.dspace.content.service.BitstreamService;
 import org.dspace.core.Context;
+import org.dspace.services.ConfigurationService;
+import org.dspace.services.factory.DSpaceServicesFactory;
 import org.dspace.storage.bitstore.factory.StorageServiceFactory;
 import org.junit.After;
 import org.junit.Before;
@@ -40,6 +45,7 @@ import org.junit.rules.TemporaryFolder;
 
 public class BitstreamStorageServiceImplIT extends AbstractIntegrationTestWithDatabase {
     private BitstreamService bitstreamService = ContentServiceFactory.getInstance().getBitstreamService();
+    private ConfigurationService configurationService = DSpaceServicesFactory.getInstance().getConfigurationService();
     private BitstreamStorageServiceImpl bitstreamStorageService =
         (BitstreamStorageServiceImpl) StorageServiceFactory.getInstance().getBitstreamStorageService();
     private Collection collection;
@@ -183,6 +189,45 @@ public class BitstreamStorageServiceImplIT extends AbstractIntegrationTestWithDa
 
         // Three bitstreams should have migrated to the destination assetstore
         assertThat(bitstreamService.countByStoreNumber(context, DEST_STORE).intValue(), equalTo(3));
+    }
+
+    /**
+     * The write half of the synchronized store: with sync.storage.service.enabled on, a bitstream
+     * written to a store that mirrors records the synchronized sentinel. A bitstream that is only in
+     * the local store records that store, so it is found there also after S3 is turned on.
+     *
+     * The flag is read once, in afterPropertiesSet(), so setting the property alone proves nothing
+     * - the callback has to be run again for the bean to see it.
+     */
+    @Test
+    public void testSyncEnabledRecordsTheStoreThatHasTheBitstream() throws Exception {
+        SyncBitstreamStorageServiceImpl syncStorage =
+            StorageServiceFactory.getInstance().getSyncBitstreamStorageService();
+
+        context.turnOffAuthorisationSystem();
+        try {
+            Bitstream beforeFlag = createBitstream("Stored while the flag is off");
+            assertThat(beforeFlag.getStoreNumber(), equalTo(SOURCE_STORE));
+
+            configurationService.setProperty("sync.storage.service.enabled", true);
+            syncStorage.afterPropertiesSet();
+
+            Bitstream afterFlag = createBitstream("Stored while the flag is on");
+
+            assertThat(afterFlag.getStoreNumber(), equalTo(SOURCE_STORE));
+            assertEquals("Stored while the flag is on",
+                IOUtils.toString(bitstreamStorageService.retrieve(context, afterFlag), UTF_8));
+
+            SyncS3BitStoreService mirroringStore = mock(SyncS3BitStoreService.class);
+            when(mirroringStore.isSyncEnabled()).thenReturn(true);
+            bitstreamStorageService.getStores().put(DEST_STORE, mirroringStore);
+            assertEquals(SyncBitstreamStorageServiceImpl.SYNCHRONIZED_STORES_NUMBER,
+                syncStorage.recordedStoreNumber(DEST_STORE));
+        } finally {
+            configurationService.setProperty("sync.storage.service.enabled", false);
+            syncStorage.afterPropertiesSet();
+            context.restoreAuthSystemState();
+        }
     }
 
     private void createBitstreams(Context context, int numBitstreams)

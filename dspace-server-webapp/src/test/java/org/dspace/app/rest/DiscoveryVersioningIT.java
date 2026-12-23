@@ -21,10 +21,13 @@ import static org.hamcrest.Matchers.hasProperty;
 import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 
 import org.apache.commons.lang3.function.FailableFunction;
@@ -61,6 +64,7 @@ import org.dspace.discovery.IndexingService;
 import org.dspace.discovery.SearchService;
 import org.dspace.discovery.SolrSearchCore;
 import org.dspace.discovery.indexobject.IndexableItem;
+import org.dspace.services.ConfigurationService;
 import org.dspace.versioning.Version;
 import org.dspace.xmlworkflow.storedcomponents.XmlWorkflowItem;
 import org.hamcrest.Matcher;
@@ -101,7 +105,13 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
     @Autowired
     private RelationshipService relationshipService;
 
+    @Autowired
+    private ConfigurationService configurationService;
+
     protected Community community;
+
+    // CLARIN versioning appends " (yyyy-MM-dd)" to new version titles
+    private String formattedDate;
 
     @Override
     @Before
@@ -115,6 +125,8 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
             .build();
 
         context.restoreAuthSystemState();
+
+        formattedDate = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
     }
 
     @Override
@@ -291,7 +303,7 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
     }
 
     @Test
-    public void test_discoveryXml_default_expectLatestVersionsOnly() throws Exception {
+    public void test_discoveryXml_default_allVersions() throws Exception {
         final String configuration = null;
 
         Collection collection = createCollection();
@@ -320,11 +332,88 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
         verifyIndexed(i1_1);
         verifyIndexed(i1_2);
 
-        // verify only item 1.2 appears in /api/discover/search/objects
+        // verify both items appear in /api/discover/search/objects
         verifyRestSearchObjects(configuration, List.of(
             matchSearchResult(community),
             matchSearchResult(collection),
+            matchSearchResult(i1_1, "item 1.1"),
             matchSearchResult(i1_2, "item 1.2")
+        ));
+    }
+
+    @Test
+    public void test_archivedPreviousVersion_isInSearchAndBrowse() throws Exception {
+        // the CLARIN value from clarin-dspace.cfg; the test local.cfg sets it to true
+        configurationService.setProperty("versioning.unarchive.previous.version", false);
+
+        Collection collection = createCollection();
+
+        context.turnOffAuthorisationSystem();
+        Item i1_1 = ItemBuilder.createItem(context, collection)
+            .withTitle("item 1.1")
+            .build();
+        context.restoreAuthSystemState();
+        Item i1_2 = createNewVersion(i1_1, "item 1.2");
+
+        List<Matcher<? super Object>> bothVersions = List.of(
+            matchSearchResult(i1_1, "item 1.1"),
+            matchSearchResult(i1_2, "item 1.2")
+        );
+
+        // the search page
+        verifyRestSearchObjects("items", bothVersions);
+        // the community and collection pages
+        verifyRestSearchObjects(null, "community",
+            (r) -> r.param("scope", community.getID().toString()), bothVersions);
+        verifyRestSearchObjects(null, "collection",
+            (r) -> r.param("scope", collection.getID().toString()), bothVersions);
+
+        getClient().perform(get("/api/discover/browses/title/items"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$._embedded.items[*].uuid", Matchers.containsInAnyOrder(
+                i1_1.getID().toString(), i1_2.getID().toString()
+            )));
+    }
+
+    @Test
+    public void test_deleteLatestVersion_archivedPreviousVersionIsLatestAgain() throws Exception {
+        // the CLARIN value from clarin-dspace.cfg; the test local.cfg sets it to true
+        configurationService.setProperty("versioning.unarchive.previous.version", false);
+        final String configuration = null;
+
+        Collection collection = createCollection();
+
+        // create item 1.1 (first version of item 1)
+        context.turnOffAuthorisationSystem();
+        Item i1_1 = ItemBuilder.createItem(context, collection)
+            .withTitle("item 1.1")
+            .build();
+        context.restoreAuthSystemState();
+
+        // create and archive item 1.2 (second version of item 1)
+        Item i1_2 = createNewVersion(i1_1, "item 1.2");
+
+        // item 1.1 stays archived, both versions appear in /api/discover/search/objects
+        Assert.assertTrue(context.reloadEntity(i1_1).isArchived());
+        verifySolrField(i1_1, "latestVersion", List.of(false));
+        verifyRestSearchObjects(configuration, List.of(
+            matchSearchResult(community),
+            matchSearchResult(collection),
+            matchSearchResult(i1_1, "item 1.1"),
+            matchSearchResult(i1_2, "item 1.2")
+        ));
+
+        // delete item 1.2, the latest version
+        String adminToken = getAuthToken(admin.getEmail(), password);
+        getClient(adminToken).perform(delete("/api/core/items/" + i1_2.getID()))
+            .andExpect(status().isNoContent());
+
+        // item 1.1 is the latest version again, item 1.2 is gone
+        verifySolrField(i1_1, "latestVersion", List.of(true));
+        verifyRestSearchObjects(configuration, List.of(
+            matchSearchResult(community),
+            matchSearchResult(collection),
+            matchSearchResult(i1_1, "item 1.1")
         ));
     }
 
@@ -368,7 +457,7 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
     }
 
     @Test
-    public void test_discoveryXml_site_expectLatestVersionsOnly() throws Exception {
+    public void test_discoveryXml_site_allVersions() throws Exception {
         final String configuration = "site";
 
         Collection collection = createCollection();
@@ -393,20 +482,21 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
         // create item 1.2 (second version of item 1)
         Item i1_2 = createNewVersion(i1_1, "item 1.2");
 
-        // verify only item 1.2 appears in the solr core
+        // verify both items appear in the solr core
         verifyIndexed(i1_1);
         verifyIndexed(i1_2);
 
-        // verify only item 1.2 appears in /api/discover/search/objects
+        // verify both items appear in /api/discover/search/objects
         verifyRestSearchObjects(configuration, List.of(
             matchSearchResult(community),
             matchSearchResult(collection),
+            matchSearchResult(i1_1, "item 1.1"),
             matchSearchResult(i1_2, "item 1.2")
         ));
     }
 
     @Test
-    public void test_discoveryXml_workspace_expectLatestVersionsOnly() throws Exception {
+    public void test_discoveryXml_workspace_allVersions() throws Exception {
         final String configuration = "workspace";
 
         Collection collection = createCollection();
@@ -433,12 +523,13 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
         // create item 1.2 (second version of item 1)
         Item i1_2 = createNewVersion(i1_1, "item 1.2");
 
-        // verify only item 1.2 appears in the solr core
+        // verify both items appear in the solr core
         verifyIndexed(i1_1);
         verifyIndexed(i1_2);
 
-        // verify only item 1.2 appears in /api/discover/search/objects
+        // verify both items appear in /api/discover/search/objects
         verifyRestSearchObjects(getAuthToken(admin.getEmail(), password), configuration, List.of(
+            matchSearchResult(i1_1, "item 1.1"),
             matchSearchResult(i1_2, "item 1.2")
         ));
     }
@@ -448,7 +539,7 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
     // NOTE: no test for discovery.xml configuration "workflowAdmin", because it by definition excludes items
 
     @Test
-    public void test_discoveryXml_undiscoverable_expectLatestVersionsOnly() throws Exception {
+    public void test_discoveryXml_undiscoverable_allVersions() throws Exception {
         final String configuration = "undiscoverable";
 
         Collection collection = createCollection();
@@ -478,18 +569,19 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
         // NOTE: necessary to force discoverable = false, to get past the default filter query
         Item i1_2 = createNewVersion(i1_1, "item 1.2", false);
 
-        // verify only item 1.2 appears in the solr core
+        // verify both items appear in the solr core
         verifyIndexed(i1_1);
         verifyIndexed(i1_2);
 
-        // verify only item 1.2 appears in /api/discover/search/objects
+        // verify both items appear in /api/discover/search/objects
         verifyRestSearchObjects(getAuthToken(admin.getEmail(), password), configuration, List.of(
+            matchSearchResult(i1_1, "item 1.1"),
             matchSearchResult(i1_2, "item 1.2")
         ));
     }
 
     @Test
-    public void test_discoveryXml_administrativeView_expectLatestVersionsOnly() throws Exception {
+    public void test_discoveryXml_administrativeView_allVersions() throws Exception {
         final String configuration = "administrativeView";
 
         Collection collection = createCollection();
@@ -512,12 +604,13 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
         // create item 1.2 (second version of item 1)
         Item i1_2 = createNewVersion(i1_1, "item 1.2");
 
-        // verify only item 1.2 appears in the solr core
+        // verify both items appear in the solr core
         verifyIndexed(i1_1);
         verifyIndexed(i1_2);
 
-        // verify only item 1.2 appears in /api/discover/search/objects
+        // verify both items appear in /api/discover/search/objects
         verifyRestSearchObjects(configuration, List.of(
+            matchSearchResult(i1_1, "item 1.1"),
             matchSearchResult(i1_2, "item 1.2")
         ));
     }
@@ -1098,6 +1191,7 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
     public void test_reindexAfterUpdatingLatestVersionStatus() throws Exception {
         // NOTE: VersioningConsumer updates the latest version status of relationships
         //       this implies the relation.* fields change so the relevant items should be re-indexed
+        configurationService.setProperty("versioning.unarchive.previous.version", true);
 
         context.turnOffAuthorisationSystem();
 
@@ -1330,7 +1424,7 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
             null, "publication-relationships",
             (r) -> r.param("f.isProjectOfPublication", idPro1_1 + ",equals"),
             List.of(
-                matchSearchResult(pub1_2, "publication 1")
+                matchSearchResult(pub1_2, "publication 1 (" + formattedDate + ")")
             )
         );
 
@@ -1499,7 +1593,7 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
             null, "publication-relationships",
             (r) -> r.param("f.isProjectOfPublication", idPro1_1 + ",equals"),
             List.of(
-                matchSearchResult(pub1_2, "publication 1")
+                matchSearchResult(pub1_2, "publication 1 (" + formattedDate + ")")
             )
         );
 
@@ -1508,7 +1602,7 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
             null, "publication-relationships",
             (r) -> r.param("f.isProjectOfPublication", idPro1_2 + ",equals"),
             List.of(
-                matchSearchResult(pub1_2, "publication 1")
+                matchSearchResult(pub1_2, "publication 1 (" + formattedDate + ")")
             )
         );
 
@@ -1658,7 +1752,7 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
             null, "project-relationships",
             (r) -> r.param("f.isPublicationOfProject", idPub1_2 + ",equals"),
             List.of(
-                matchSearchResult(pro1_2, "project 1")
+                matchSearchResult(pro1_2, "project 1 (" + formattedDate + ")")
             )
         );
 
@@ -1667,7 +1761,7 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
             null, "publication-relationships",
             (r) -> r.param("f.isProjectOfPublication", idPro1_1 + ",equals"),
             List.of(
-                matchSearchResult(pub1_2, "publication 1")
+                matchSearchResult(pub1_2, "publication 1 (" + formattedDate + ")")
             )
         );
 
@@ -1676,7 +1770,7 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
             null, "publication-relationships",
             (r) -> r.param("f.isProjectOfPublication", idPro1_2 + ",equals"),
             List.of(
-                matchSearchResult(pub1_2, "publication 1")
+                matchSearchResult(pub1_2, "publication 1 (" + formattedDate + ")")
             )
         );
     }
@@ -1685,6 +1779,7 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
     public void test_forceReindexAfterNewVersionInWorkspace() throws Exception {
         // NOTE: VersioningConsumer updates the latest version status of relationships
         //       this implies the relation.* fields change so the relevant items should be re-indexed
+        configurationService.setProperty("versioning.unarchive.previous.version", true);
 
         context.turnOffAuthorisationSystem();
 
@@ -1917,7 +2012,7 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
             null, "publication-relationships",
             (r) -> r.param("f.isProjectOfPublication", idPro1_1 + ",equals"),
             List.of(
-                matchSearchResult(pub1_2, "publication 1")
+                matchSearchResult(pub1_2, "publication 1 (" + formattedDate + ")")
             )
         );
 
@@ -2093,7 +2188,7 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
             null, "publication-relationships",
             (r) -> r.param("f.isProjectOfPublication", idPro1_1 + ",equals"),
             List.of(
-                matchSearchResult(pub1_2, "publication 1")
+                matchSearchResult(pub1_2, "publication 1 (" + formattedDate + ")")
             )
         );
 
@@ -2102,7 +2197,7 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
             null, "publication-relationships",
             (r) -> r.param("f.isProjectOfPublication", idPro1_2 + ",equals"),
             List.of(
-                matchSearchResult(pub1_2, "publication 1")
+                matchSearchResult(pub1_2, "publication 1 (" + formattedDate + ")")
             )
         );
 
@@ -2252,7 +2347,7 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
             null, "project-relationships",
             (r) -> r.param("f.isPublicationOfProject", idPub1_2 + ",equals"),
             List.of(
-                matchSearchResult(pro1_2, "project 1")
+                matchSearchResult(pro1_2, "project 1 (" + formattedDate + ")")
             )
         );
 
@@ -2261,7 +2356,7 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
             null, "publication-relationships",
             (r) -> r.param("f.isProjectOfPublication", idPro1_1 + ",equals"),
             List.of(
-                matchSearchResult(pub1_2, "publication 1")
+                matchSearchResult(pub1_2, "publication 1 (" + formattedDate + ")")
             )
         );
 
@@ -2270,13 +2365,14 @@ public class DiscoveryVersioningIT extends AbstractControllerIntegrationTest {
             null, "publication-relationships",
             (r) -> r.param("f.isProjectOfPublication", idPro1_2 + ",equals"),
             List.of(
-                matchSearchResult(pub1_2, "publication 1")
+                matchSearchResult(pub1_2, "publication 1 (" + formattedDate + ")")
             )
         );
     }
 
     @Test
     public void test_rebuildIndexAllVersionsShouldStillBePresentInSolrCore() throws Exception {
+        configurationService.setProperty("versioning.unarchive.previous.version", true);
         context.turnOffAuthorisationSystem();
 
         EntityType publicationEntityType = EntityTypeBuilder.createEntityTypeBuilder(context, "Publication")

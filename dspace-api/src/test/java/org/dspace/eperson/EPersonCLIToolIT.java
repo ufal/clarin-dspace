@@ -9,9 +9,19 @@ package org.dspace.eperson;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.Date;
+
 import org.dspace.AbstractIntegrationTest;
+import org.dspace.content.clarin.ClarinToken;
+import org.dspace.content.factory.ClarinServiceFactory;
+import org.dspace.content.service.clarin.ClarinTokenService;
+import org.dspace.core.Context;
+import org.dspace.services.factory.DSpaceServicesFactory;
 import org.dspace.util.FakeConsoleServiceImpl;
 import org.junit.Rule;
 import org.junit.Test;
@@ -64,6 +74,20 @@ public class EPersonCLIToolIT
             "--email", email,
             "--newPassword"
         };
+        ClarinTokenService clarinTokenService = ClarinServiceFactory.getInstance().getClarinTokenService();
+        DSpaceServicesFactory.getInstance().getConfigurationService()
+                .setProperty(ClarinToken.PROPERTY_ENCRYPTION_SECRET, "P/uBJYtuKbuG2kHdukCp0nbnI5EZz6mg6Qtuyo8I+18=");
+        String token = clarinTokenService.createToken(context, eperson,
+                Date.from(Instant.now().plus(1, ChronoUnit.HOURS)));
+        assertEquals(eperson, clarinTokenService.getEPersonFromClarinToken(context, token));
+        context.commit();
+        exit.checkAssertionAfterwards(() -> {
+            try (Context newContext = new Context()) {
+                assertNull("The access token works with the new password",
+                        clarinTokenService.getEPersonFromClarinToken(newContext, token));
+            }
+        });
+
         instance.main(argv);
 
         String newPasswordHash = eperson.getPassword();

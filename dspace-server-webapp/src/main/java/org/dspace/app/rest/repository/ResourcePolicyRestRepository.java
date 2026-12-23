@@ -34,6 +34,7 @@ import org.dspace.authorize.service.ResourcePolicyService;
 import org.dspace.content.DSpaceObject;
 import org.dspace.core.Constants;
 import org.dspace.core.Context;
+import org.dspace.core.ProvenanceService;
 import org.dspace.eperson.EPerson;
 import org.dspace.eperson.Group;
 import org.dspace.eperson.service.EPersonService;
@@ -81,6 +82,9 @@ public class ResourcePolicyRestRepository extends DSpaceRestRepository<ResourceP
 
     @Autowired
     DiscoverableEndpointsService discoverableEndpointsService;
+
+    @Autowired
+    private ProvenanceService provenanceService;
 
     @Autowired
     private ObjectMapper mapper;
@@ -230,6 +234,38 @@ public class ResourcePolicyRestRepository extends DSpaceRestRepository<ResourceP
         return converter.toRestPage(resourcePolisies, pageable, total, utils.obtainProjection());
     }
 
+
+    /**
+     * Find the resource policies matching embargo date presence criteria
+     *
+     * @param hasStartDate optional, filter for start date presence
+     * @param hasEndDate   optional, filter for end date presence
+     * @param pageable     contains the pagination information
+     * @return a Page of ResourcePolicyRest instances matching the embargo criteria
+     */
+    @PreAuthorize("hasAuthority('ADMIN')")
+    @SearchRestMethod(name = "embargo")
+    public Page<ResourcePolicyRest> findByDate(
+            @Parameter(value = "hasStartDate", required = false) Boolean hasStartDate,
+            @Parameter(value = "hasEndDate", required = false) Boolean hasEndDate,
+            Pageable pageable) {
+
+        try {
+            Context context = obtainContext();
+
+            List<ResourcePolicy> policies;
+            int total;
+
+            policies = resourcePolicyService.findByDate(context, hasStartDate, hasEndDate,
+                        Math.toIntExact(pageable.getOffset()),
+                        Math.toIntExact(pageable.getPageSize()));
+            total = resourcePolicyService.countByDate(context, hasStartDate, hasEndDate);
+            return converter.toRestPage(policies, pageable, total, utils.obtainProjection());
+        } catch (SQLException e) {
+            throw new RuntimeException("Database error while searching embargo policies: " + e.getMessage(), e);
+        }
+    }
+
     @Override
     @PreAuthorize("isAuthenticated()")
     protected ResourcePolicyRest createAndReturn(Context context) throws AuthorizeException, SQLException {
@@ -302,6 +338,7 @@ public class ResourcePolicyRestRepository extends DSpaceRestRepository<ResourceP
             resourcePolicy.setStartDate(resourcePolicyRest.getStartDate());
             resourcePolicy.setEndDate(resourcePolicyRest.getEndDate());
             resourcePolicyService.update(context, resourcePolicy);
+            provenanceService.createResourcePolicy(context, resourcePolicy);
             return converter.toRest(resourcePolicy, utils.obtainProjection());
         } else {
             throw new UnprocessableEntityException("A resource policy must contain a valid eperson or group");
@@ -319,6 +356,7 @@ public class ResourcePolicyRestRepository extends DSpaceRestRepository<ResourceP
                 throw new ResourceNotFoundException(
                     ResourcePolicyRest.CATEGORY + "." + ResourcePolicyRest.NAME + " with id: " + id + " not found");
             }
+            provenanceService.deleteResourcePolicy(context, resourcePolicy);
             resourcePolicyService.delete(context, resourcePolicy);
         } catch (SQLException e) {
             throw new RuntimeException("Unable to delete ResourcePolicy with id = " + id, e);
@@ -336,6 +374,7 @@ public class ResourcePolicyRestRepository extends DSpaceRestRepository<ResourceP
         }
         resourcePatch.patch(obtainContext(), resourcePolicy, patch.getOperations());
         resourcePolicyService.update(context, resourcePolicy);
+        provenanceService.updateResourcePolicy(context, resourcePolicy);
     }
 
     @Override

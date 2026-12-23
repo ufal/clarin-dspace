@@ -8,6 +8,8 @@
 
 package org.dspace.app.oai;
 
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.startsWith;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -21,6 +23,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 
 import com.lyncode.xoai.dataprovider.core.XOAIManager;
 import com.lyncode.xoai.dataprovider.exceptions.ConfigurationException;
@@ -65,6 +68,9 @@ public class OAIpmhIT extends AbstractControllerIntegrationTest {
     private final String ROOT_PATH = "/oai/";
     private final String DEFAULT_CONTEXT_PATH = "request";
     private final String DEFAULT_CONTEXT = ROOT_PATH + DEFAULT_CONTEXT_PATH;
+    // Contexts declared by every one of our xoai.xml variants. The <description> blocks of an
+    // Identify response do not depend on the context, so a leak shows up in all of them.
+    private final String[] CONTEXT_PATHS = {DEFAULT_CONTEXT_PATH, "driver", "openaire", "openaire4"};
 
     // Mock to ensure XOAI caching is disabled for all tests (see @Before method)
     @MockBean
@@ -169,6 +175,81 @@ public class OAIpmhIT extends AbstractControllerIntegrationTest {
                    // Expect earliestDatestamp to be "now", i.e. current date, (as mocked above)
                    .andExpect(xpath("OAI-PMH/Identify/earliestDatestamp")
                                   .string(baseDateProvider.format(java.util.Date.from(nowToNearestSecond))))
+        ;
+    }
+
+    @Test
+    public void requestForIdentifyShouldNotLeakConfigPlaceholders() throws Exception {
+
+        for (String contextPath : CONTEXT_PATHS) {
+            // Make an Identify request to each configured OAI context
+            getClient().perform(get(ROOT_PATH + contextPath).param("verb", "Identify"))
+                       // Expect a 200 response code
+                       .andExpect(status().isOk())
+                       // A description template keyed on a property that no .cfg defines is copied
+                       // through verbatim by Utils.interpolateConfigsInString(), with no log line,
+                       // so the raw ${...} reaches every harvester. Nothing may leak that way.
+                       .andExpect(content().string(not(containsString("${"))))
+            ;
+        }
+    }
+
+    @Test
+    public void requestForIdentifyShouldDescribeTheOlacArchive() throws Exception {
+        String olac = "OAI-PMH/Identify/description/olac-archive/";
+
+        getClient().perform(get(DEFAULT_CONTEXT).param("verb", "Identify"))
+                   .andExpect(status().isOk())
+                   .andExpect(xpath(olac + "institution")
+                                  .string(configurationService.getProperty("description.institution")))
+                   // A value with commas is a list in the configuration, all its parts must be there
+                   .andExpect(xpath(olac + "location")
+                                  .string(String.join(",",
+                                      configurationService.getArrayProperty("description.location"))))
+        ;
+    }
+
+    @Test
+    public void harvesterThatAlsoAcceptsHtmlShouldGetXml() throws Exception {
+        // The Accept header Java sends when the harvester sets none
+        getClient().perform(get(DEFAULT_CONTEXT).param("verb", "Identify")
+                                .header("Accept", "text/html, image/gif, image/jpeg, *; q=.2, */*; q=.2"))
+                   .andExpect(status().isOk())
+                   .andExpect(content().contentType("text/xml;charset=UTF-8"))
+                   .andExpect(xpath("OAI-PMH/Identify/protocolVersion").string("2.0"))
+        ;
+    }
+
+    @Test
+    public void clientThatRefusesXhtmlShouldGetXml() throws Exception {
+        getClient().perform(get(DEFAULT_CONTEXT).param("verb", "Identify")
+                                .header("Accept", "text/html,application/xhtml+xml;q=0"))
+                   .andExpect(status().isOk())
+                   .andExpect(content().contentType("text/xml;charset=UTF-8"))
+        ;
+    }
+
+    @Test
+    public void browserShouldGetHtml() throws Exception {
+        for (String accept : List.of("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                                     "text/html,application/xhtml+xml;q=1.0,application/xml;q=0.9")) {
+            getClient().perform(get(DEFAULT_CONTEXT).param("verb", "Identify").header("Accept", accept))
+                       .andExpect(status().isOk())
+                       .andExpect(content().contentType("text/html;charset=UTF-8"))
+            ;
+        }
+    }
+
+    @Test
+    public void olacShouldBeListedWithTheNamespaceAndSchemaOfItsRecords() throws Exception {
+        String olac = "OAI-PMH/ListMetadataFormats/metadataFormat[metadataPrefix='olac']/";
+
+        getClient().perform(get(DEFAULT_CONTEXT).param("verb", "ListMetadataFormats"))
+                   .andExpect(status().isOk())
+                   .andExpect(xpath(olac + "metadataNamespace")
+                                  .string("http://www.language-archives.org/OLAC/1.1/"))
+                   .andExpect(xpath(olac + "schema")
+                                  .string("http://www.language-archives.org/OLAC/1.1/olac.xsd"))
         ;
     }
 

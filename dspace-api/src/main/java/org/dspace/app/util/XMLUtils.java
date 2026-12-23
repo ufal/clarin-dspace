@@ -10,6 +10,9 @@ package org.dspace.app.util;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -242,7 +245,7 @@ public class XMLUtils {
         factory.setIgnoringElementContentWhitespace(true);
         DocumentBuilder builder = factory.newDocumentBuilder();
         builder.setEntityResolver(new PathRestrictedEntityResolver(allowedPaths));
-        return factory.newDocumentBuilder();
+        return builder;
     }
 
     /**
@@ -324,21 +327,51 @@ public class XMLUtils {
                 return null;
             }
 
-            String filePath;
-            if (systemId.startsWith("file://")) {
-                filePath = systemId.substring(7);
-            } else if (systemId.startsWith("file:")) {
-                filePath = systemId.substring(5);
-            } else if (!systemId.contains("://")) {
-                filePath = systemId;
-            } else {
+            URI fileUri;
+            try {
+                // First, try to parse this string as a URI.
+                fileUri = new URI(systemId);
+            } catch (Exception e) {
+                try {
+                    // Could not be parsed as a URI.
+                    // Second, try to parse it as a Path and convert to URI.
+                    fileUri = Paths.get(systemId).toUri();
+                } catch (Exception e2) {
+                    // Doesn't appear to be a valid URI or a Path, so we'll have to throw an error.
+                    throw new SAXException("Invalid URI or path: " + systemId, e2);
+                }
+            }
+
+            String scheme = fileUri.getScheme();
+
+            Path literalPath = null;
+            if (scheme == null) {
+                try {
+                    literalPath = Paths.get(systemId);
+                } catch (InvalidPathException e) {
+                    // A URI path such as /C:/schemas/example.dtd is not a native Windows path.
+                }
+            }
+
+            // Without a scheme, use rooted native paths literally (no %/# decoding) and resolve others as file: URIs.
+            if (scheme == null && (literalPath == null || literalPath.getRoot() == null)) {
+                try {
+                    fileUri = new URI("file", fileUri.getSchemeSpecificPart(), fileUri.getFragment());
+                    scheme = fileUri.getScheme();
+                } catch (URISyntaxException e) {
+                    throw new SAXException("Cannot convert to absolute file URI:" + systemId, e);
+                }
+            }
+
+            // Only allow for "file" scheme
+            if (scheme != null && !"file".equalsIgnoreCase(scheme)) {
                 throw new SAXException("External resources not allowed: " + systemId +
                         ". Only local file paths are permitted.");
             }
 
             Path resolvedPath;
             try {
-                resolvedPath = Paths.get(filePath).toAbsolutePath().normalize();
+                resolvedPath = (scheme == null ? literalPath : Paths.get(fileUri)).toAbsolutePath().normalize();
             } catch (Exception e) {
                 throw new SAXException("Invalid path: " + systemId, e);
             }
@@ -361,7 +394,9 @@ public class XMLUtils {
                 throw new SAXException("File not found or not readable: " + resolvedPath);
             }
 
-            return new InputSource(new FileInputStream(file));
+            InputSource source = new InputSource(new FileInputStream(file));
+            source.setSystemId(resolvedPath.toUri().toString());
+            return source;
         }
     }
 

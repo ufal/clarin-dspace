@@ -8,8 +8,11 @@
 package org.dspace.app.rest.security.jwt;
 
 import java.io.IOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.text.ParseException;
+import java.util.HexFormat;
 import java.util.Iterator;
 
 import com.nimbusds.jose.JOSEException;
@@ -20,6 +23,7 @@ import jakarta.ws.rs.core.HttpHeaders;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.dspace.administer.ClarinTokenUtils;
 import org.dspace.app.rest.model.wrapper.AuthenticationToken;
 import org.dspace.app.rest.security.DSpaceAuthentication;
 import org.dspace.app.rest.security.DSpaceCsrfAuthenticationStrategy;
@@ -27,9 +31,12 @@ import org.dspace.app.rest.security.RestAuthenticationService;
 import org.dspace.app.rest.utils.ContextUtil;
 import org.dspace.authenticate.AuthenticationMethod;
 import org.dspace.authenticate.service.AuthenticationService;
+import org.dspace.content.clarin.ClarinToken;
+import org.dspace.content.service.clarin.ClarinTokenService;
 import org.dspace.core.Context;
 import org.dspace.eperson.EPerson;
 import org.dspace.eperson.service.EPersonService;
+import org.dspace.services.ConfigurationService;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
@@ -63,6 +70,12 @@ public class JWTTokenRestAuthenticationServiceImpl implements RestAuthentication
 
     @Autowired
     private AuthenticationService authenticationService;
+
+    @Autowired
+    ClarinTokenService clarinTokenService;
+
+    @Autowired
+    private ConfigurationService configurationService;
 
     @Lazy
     @Autowired
@@ -127,7 +140,15 @@ public class JWTTokenRestAuthenticationServiceImpl implements RestAuthentication
                 token = getShortLivedToken(request);
                 ePerson = shortLivedJWTTokenHandler.parseEPersonFromToken(token, request, context);
             } else {
-                ePerson = loginJWTTokenHandler.parseEPersonFromToken(token, request, context);
+                if (ClarinTokenUtils.isClarinToken(token)) {
+                    ePerson = clarinTokenService.getEPersonFromClarinToken(context, token);
+                    if (ePerson != null) {
+                        context.setCurrentUser(ePerson);
+                        context.setAuthenticationMethod(ClarinToken.AUTHENTICATION_METHOD);
+                    }
+                } else {
+                    ePerson = loginJWTTokenHandler.parseEPersonFromToken(token, request, context);
+                }
             }
             return ePerson;
         } catch (JOSEException e) {
@@ -166,7 +187,8 @@ public class JWTTokenRestAuthenticationServiceImpl implements RestAuthentication
     public void invalidateAuthenticationCookie(HttpServletRequest request, HttpServletResponse response) {
         // Re-send the same cookie (as addTokenToResponse()) with no value and a Max-Age of 0 seconds
         ResponseCookie cookie = ResponseCookie.from(AUTHORIZATION_COOKIE, "")
-                                              .maxAge(0).httpOnly(true).secure(true).sameSite("None").build();
+                                              .maxAge(0).httpOnly(true).secure(true).sameSite("None")
+                                              .path(getAuthorizationCookiePath()).build();
 
         // Write the cookie to the Set-Cookie header in order to send it
         response.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
@@ -251,7 +273,7 @@ public class JWTTokenRestAuthenticationServiceImpl implements RestAuthentication
                                                   .httpOnly(true)
                                                   .secure(true)
                                                   .sameSite("None")
-                                                  .path("/server/api/authn")
+                                                  .path(getAuthorizationCookiePath())
                                                   .build();
 
             // Write the cookie to the Set-Cookie header in order to send it
@@ -296,6 +318,36 @@ public class JWTTokenRestAuthenticationServiceImpl implements RestAuthentication
         }
 
         return tokenValue;
+    }
+
+    /**
+     * Path of the temporary authorization cookie: /api/authn under the path of dspace.server.url.
+     * The login callbacks and the UI use that public URL, so the browser sends the cookie back to /login
+     * even when the REST API runs under another path than /server (e.g. /repository/server).
+     * @return cookie path
+     */
+    private String getAuthorizationCookiePath() {
+        URI serverUrl = URI.create(configurationService.getProperty("dspace.server.url"));
+        String serverPath = encodeNonAsciiPath(serverUrl.getRawPath());
+        String path = StringUtils.removeEnd(serverPath, "/") + "/api/authn";
+        // URI.normalize() would collapse repeated slashes in the public path.
+        return org.springframework.util.StringUtils.cleanPath(path).replaceFirst("^/(?:\\.\\./)++", "/");
+    }
+
+    private static String encodeNonAsciiPath(String rawPath) {
+        if (StringUtils.isEmpty(rawPath)) {
+            return rawPath;
+        }
+        HexFormat hex = HexFormat.of().withUpperCase();
+        StringBuilder encoded = new StringBuilder(rawPath.length());
+        for (byte b : rawPath.getBytes(StandardCharsets.UTF_8)) {
+            if (b < 0) {
+                encoded.append('%').append(hex.toHexDigits(b));
+            } else {
+                encoded.append((char) b);
+            }
+        }
+        return encoded.toString();
     }
 
     /**

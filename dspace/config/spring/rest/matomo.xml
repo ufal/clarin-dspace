@@ -11,6 +11,9 @@
     <bean id="matomoRequestDetailsBuilder" class="org.dspace.matomo.model.MatomoRequestDetailsBuilder">
         <constructor-arg name="enrichers">
             <list>
+                <!-- CLARIN: file downloads in the 7.x format. Keep it first: the builder runs this list
+                     from the last entry to the first, so this one can override the vanilla values. -->
+                <bean id="clarinBitstreamEnricher" class="org.dspace.app.statistics.clarin.ClarinMatomoBitstreamEnricher"/>
                 <bean id="userAgentEnricher" class="org.dspace.matomo.factory.MatomoRequestDetailsEnricherFactory" factory-method="userAgentEnricher"/>
                 <bean id="actionNameEnricher" class="org.dspace.matomo.factory.MatomoRequestDetailsEnricherFactory" factory-method="actionNameEnricher"/>
                 <bean id="urlEnricher" class="org.dspace.matomo.factory.MatomoRequestDetailsEnricherFactory" factory-method="urlEnricher"/>

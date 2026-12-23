@@ -56,6 +56,8 @@ import org.dspace.app.rest.matcher.WorkspaceItemMatcher;
 import org.dspace.app.rest.test.AbstractControllerIntegrationTest;
 import org.dspace.builder.BitstreamBuilder;
 import org.dspace.builder.ClaimedTaskBuilder;
+import org.dspace.builder.ClarinLicenseBuilder;
+import org.dspace.builder.ClarinLicenseResourceMappingBuilder;
 import org.dspace.builder.CollectionBuilder;
 import org.dspace.builder.CommunityBuilder;
 import org.dspace.builder.EPersonBuilder;
@@ -75,9 +77,18 @@ import org.dspace.content.WorkspaceItem;
 import org.dspace.content.authority.Choices;
 import org.dspace.content.authority.service.ChoiceAuthorityService;
 import org.dspace.content.authority.service.MetadataAuthorityService;
+import org.dspace.content.clarin.ClarinLicense;
+import org.dspace.content.clarin.ClarinLicense.Confirmation;
+import org.dspace.content.clarin.ClarinLicenseResourceMapping;
+import org.dspace.content.service.clarin.ClarinLicenseResourceMappingService;
+import org.dspace.content.service.clarin.ClarinLicenseService;
+import org.dspace.core.Constants;
+import org.dspace.discovery.IndexingService;
 import org.dspace.discovery.configuration.DiscoverySortFieldConfiguration;
+import org.dspace.discovery.indexobject.IndexableItem;
 import org.dspace.eperson.EPerson;
 import org.dspace.eperson.Group;
+import org.dspace.eperson.factory.EPersonServiceFactory;
 import org.dspace.services.ConfigurationService;
 import org.dspace.services.factory.DSpaceServicesFactory;
 import org.dspace.supervision.SupervisionOrder;
@@ -98,6 +109,15 @@ public class DiscoveryRestControllerIT extends AbstractControllerIntegrationTest
 
     @Autowired
     ChoiceAuthorityService choiceAuthorityService;
+
+    @Autowired
+    IndexingService indexingService;
+
+    @Autowired
+    ClarinLicenseService clarinLicenseService;
+
+    @Autowired
+    ClarinLicenseResourceMappingService clarinLicenseResourceMappingService;
 
     @Autowired
     private ObjectMapper mapper;
@@ -905,7 +925,10 @@ public class DiscoveryRestControllerIT extends AbstractControllerIntegrationTest
 
         //** WHEN **
         //An anonymous user browses this endpoint to find the dateIssued results by the facet
-        getClient().perform(get("/api/discover/facets/dateIssued"))
+        // The CLARIN default configuration does not expose the dateIssued facet;
+        // use the (unchanged) default-relationships configuration to keep testing date facets.
+        getClient().perform(get("/api/discover/facets/dateIssued")
+                .param("configuration", "default-relationships"))
 
                 //** THEN **
                 //The status has to be 200 OK
@@ -1112,8 +1135,11 @@ public class DiscoveryRestControllerIT extends AbstractControllerIntegrationTest
         //** WHEN **
         //An anonymous user browses this endpoint to find the dateIssued results by the facet
         //And a size of 2
+        // The CLARIN default configuration does not expose the dateIssued facet;
+        // use the (unchanged) default-relationships configuration to keep testing date facets.
         getClient().perform(get("/api/discover/facets/dateIssued")
-                .param("size", "2"))
+                .param("size", "2")
+                .param("configuration", "default-relationships"))
 
                 //** THEN **
                 //The status has to be 200 OK
@@ -1129,7 +1155,8 @@ public class DiscoveryRestControllerIT extends AbstractControllerIntegrationTest
                 .andExpect(jsonPath("$._links.self.href", containsString("api/discover/facets/dateIssued")))
                 //Seeing as we've entered a size of two and there are more dates than just two, we'll need a next
                 // link to go to the next page to see the rest of the dates
-                .andExpect(jsonPath("$._links.next.href", containsString("api/discover/facets/dateIssued?page")))
+                .andExpect(jsonPath("$._links.next.href", containsString("api/discover/facets/dateIssued?")))
+                .andExpect(jsonPath("$._links.next.href", containsString("page=1")))
                 //The page object needs to look like this because we've entered a size of 2 and we didn't specify
                 // a starting page so it defaults to 0
                 .andExpect(jsonPath("$.page",
@@ -1191,9 +1218,12 @@ public class DiscoveryRestControllerIT extends AbstractControllerIntegrationTest
         //An anonymous user browses this endpoint to find the dateIssued results by the facet
         //With a query stating that the title needs to contain 'test'
         //And a size of 2
+        // The CLARIN default configuration does not expose the dateIssued facet;
+        // use the (unchanged) default-relationships configuration to keep testing date facets.
         getClient().perform(get("/api/discover/facets/dateIssued")
                 .param("f.title", "test,contains")
-                .param("size", "2"))
+                .param("size", "2")
+                .param("configuration", "default-relationships"))
 
                 //** THEN **
                 //The status has to be 200 OK
@@ -1242,17 +1272,46 @@ public class DiscoveryRestControllerIT extends AbstractControllerIntegrationTest
                    //There needs to be a section where these filters as specified as they're the default filters
                    // given in the configuration
                    .andExpect(jsonPath("$.filters", containsInAnyOrder(searchFilterMatchers)))
-                   //These sortOptions need to be present as it's the default in the configuration
+                   //These sortOptions need to be present as it's the (CLARIN) default in the configuration
                    .andExpect(jsonPath("$.sortOptions", contains(
             SortOptionMatcher.sortOptionMatcher(
                 "score", DiscoverySortFieldConfiguration.SORT_ORDER.desc.name()),
             SortOptionMatcher.sortOptionMatcher(
                 "dc.title", DiscoverySortFieldConfiguration.SORT_ORDER.asc.name()),
             SortOptionMatcher.sortOptionMatcher(
-                "dc.date.issued", DiscoverySortFieldConfiguration.SORT_ORDER.desc.name()),
+                "dc.title", DiscoverySortFieldConfiguration.SORT_ORDER.desc.name()),
             SortOptionMatcher.sortOptionMatcher(
-                "dc.date.accessioned", DiscoverySortFieldConfiguration.SORT_ORDER.desc.name())
+                "dc.date.issued", DiscoverySortFieldConfiguration.SORT_ORDER.asc.name()),
+            SortOptionMatcher.sortOptionMatcher(
+                "dc.date.issued", DiscoverySortFieldConfiguration.SORT_ORDER.desc.name())
                    )));
+    }
+
+    @Test
+    public void discoverSearchSelfLinkKeepsScopeAndConfigurationTest() throws Exception {
+        context.turnOffAuthorisationSystem();
+
+        parentCommunity = CommunityBuilder.createCommunity(context)
+                                          .withName("Parent Community")
+                                          .build();
+
+        context.restoreAuthSystemState();
+
+        //The self link has to describe the request it answers
+        getClient().perform(get("/api/discover/search")
+                   .param("scope", parentCommunity.getID().toString())
+                   .param("configuration", "personOrOrgunit"))
+                   .andExpect(status().isOk())
+                   .andExpect(jsonPath("$._links.self.href",
+                                       containsString("scope=" + parentCommunity.getID())))
+                   .andExpect(jsonPath("$._links.self.href",
+                                       containsString("configuration=personOrOrgunit")));
+
+        //And it may not add parameters the request did not have
+        getClient().perform(get("/api/discover/search"))
+                   .andExpect(status().isOk())
+                   .andExpect(jsonPath("$._links.self.href", not(containsString("scope="))))
+                   .andExpect(jsonPath("$._links.self.href", not(containsString("configuration="))));
     }
 
     @Test
@@ -1274,8 +1333,7 @@ public class DiscoveryRestControllerIT extends AbstractControllerIntegrationTest
                                          DiscoverySortFieldConfiguration.SORT_ORDER.asc.name()),
                        SortOptionMatcher.sortOptionMatcher("organization.foundingDate",
                                          DiscoverySortFieldConfiguration.SORT_ORDER.desc.name()),
-                       SortOptionMatcher.sortOptionMatcher("dc.date.accessioned",
-                                         DiscoverySortFieldConfiguration.SORT_ORDER.desc.name()),
+                       // dc.date.accessioned is intentionally hidden via `sort.options.filtered` (clarin-dspace.cfg)
                        SortOptionMatcher.sortOptionMatcher("person.familyName",
                                          DiscoverySortFieldConfiguration.SORT_ORDER.asc.name()),
                        SortOptionMatcher.sortOptionMatcher("person.givenName",
@@ -5558,6 +5616,10 @@ public class DiscoveryRestControllerIT extends AbstractControllerIntegrationTest
                          .andExpect(jsonPath("$._embedded.searchResult._embedded.objects", Matchers.contains(
                                              SearchResultMatcher.match("workflow", "pooltask", "pooltasks")
                           )))
+                         .andExpect(jsonPath("$._embedded.searchResult._embedded.objects", Matchers.contains(
+                                 allOf(hasJsonPath("$._embedded.indexableObject._embedded.workflowitem",
+                                         is(WorkflowItemMatcher.matchItemWithTitle(null, "Mathematical Theory"))))
+                         )))
                          .andExpect(jsonPath("$._embedded.searchResult.page.totalElements", is(1)));
 
         getClient(adminToken).perform(get("/api/discover/search/objects")
@@ -5571,6 +5633,12 @@ public class DiscoveryRestControllerIT extends AbstractControllerIntegrationTest
                                              SearchResultMatcher.match("workflow", "pooltask", "pooltasks"),
                                              SearchResultMatcher.match("workflow", "pooltask", "pooltasks")
                                              )))
+                         .andExpect(jsonPath("$._embedded.searchResult._embedded.objects", Matchers.containsInAnyOrder(
+                                 allOf(hasJsonPath("$._embedded.indexableObject._embedded.workflowitem",
+                                         is(WorkflowItemMatcher.matchItemWithTitle(null, "Metaphysics")))),
+                                 allOf(hasJsonPath("$._embedded.indexableObject._embedded.workflowitem",
+                                         is(WorkflowItemMatcher.matchItemWithTitle(null, "Test Metaphysics"))))
+                         )))
                          .andExpect(jsonPath("$._embedded.searchResult.page.totalElements", is(2)));
     }
 
@@ -5635,6 +5703,14 @@ public class DiscoveryRestControllerIT extends AbstractControllerIntegrationTest
                                              SearchResultMatcher.match("workflow", "pooltask", "pooltasks"),
                                              SearchResultMatcher.match("workflow", "pooltask", "pooltasks")
                                              )))
+                         .andExpect(jsonPath("$._embedded.searchResult._embedded.objects", Matchers.containsInAnyOrder(
+                                 allOf(hasJsonPath("$._embedded.indexableObject._embedded.workflowitem",
+                                         is(WorkflowItemMatcher.matchItemWithTitle(null, "Mathematical Theory")))),
+                                 allOf(hasJsonPath("$._embedded.indexableObject._embedded.workflowitem",
+                                         is(WorkflowItemMatcher.matchItemWithTitle(null, "Metaphysics")))),
+                                 allOf(hasJsonPath("$._embedded.indexableObject._embedded.workflowitem",
+                                         is(WorkflowItemMatcher.matchItemWithTitle(null, "Test Metaphysics"))))
+                         )))
                          .andExpect(jsonPath("$._embedded.searchResult.page.totalElements", is(3)));
     }
 
@@ -5865,8 +5941,11 @@ public class DiscoveryRestControllerIT extends AbstractControllerIntegrationTest
 
         context.restoreAuthSystemState();
 
+        // The CLARIN default configuration does not expose the dateIssued facet;
+        // use the (unchanged) default-relationships configuration to keep testing date facets.
         getClient().perform(get("/api/discover/facets/dateIssued")
-                   .param("dsoType", "Item"))
+                   .param("dsoType", "Item")
+                   .param("configuration", "default-relationships"))
                    .andExpect(status().isOk())
                    .andExpect(jsonPath("$.type", is("discover")))
                    .andExpect(jsonPath("$.name", is("dateIssued")))
@@ -5877,7 +5956,9 @@ public class DiscoveryRestControllerIT extends AbstractControllerIntegrationTest
                    .andExpect(jsonPath("$._embedded.values[0].label", is("2017 - 2020")))
                    .andExpect(jsonPath("$._embedded.values[0].count", is(3)))
                    .andExpect(jsonPath("$._embedded.values[0]._links.search.href",
-                        containsString("api/discover/search/objects?dsoType=Item&f.dateIssued=" +
+                        containsString("api/discover/search/objects?dsoType=Item")))
+                   .andExpect(jsonPath("$._embedded.values[0]._links.search.href",
+                        containsString("f.dateIssued=" +
                                 urlPathSegmentEscaper().escape("[2017 TO 2020],equals")
                         )))
                    .andExpect(jsonPath("$._embedded.values").value(Matchers.hasSize(1)));
@@ -6761,5 +6842,227 @@ public class DiscoveryRestControllerIT extends AbstractControllerIntegrationTest
             .andExpect(jsonPath(
                 "$._embedded.searchResult._embedded.objects[0].hitHighlights['dc.title']",
                 contains("This is a <a>test</a> <em>title</em>")));
+    }
+
+    /**
+     * Full text is indexed only when Anonymous can read the TEXT bitstream and its ORIGINAL source file.
+     */
+    @Test
+    public void discoverSearchIndexesOnlyAnonymousReadableFullText() throws Exception {
+        String restrictedToken = "zzxrestrictedtokenabc";
+        String publicToken = "zzxpublictokenxyz";
+
+        Group adminGroup = EPersonServiceFactory.getInstance().getGroupService()
+                .findByName(context, Group.ADMIN);
+        Group anonymousGroup = EPersonServiceFactory.getInstance().getGroupService()
+                .findByName(context, Group.ANONYMOUS);
+
+        context.turnOffAuthorisationSystem();
+
+        parentCommunity = CommunityBuilder.createCommunity(context)
+                .withName("Parent Community")
+                .build();
+        Collection col = CollectionBuilder.createCollection(context, parentCommunity)
+                .withName("Collection").build();
+
+        Item item = ItemBuilder.createItem(context, col)
+                .withTitle("Public item with a restricted file")
+                .withIssueDate("2020-01-01")
+                .build();
+
+        BitstreamBuilder.createBitstream(context, item,
+                IOUtils.toInputStream("restricted source", CharEncoding.UTF_8), Constants.CONTENT_BUNDLE_NAME)
+                .withName("restricted.pdf")
+                .withReaderGroup(adminGroup)
+                .build();
+        // The text itself is readable by Anonymous, but its source file is not
+        BitstreamBuilder.createBitstream(context, item,
+                IOUtils.toInputStream(restrictedToken, CharEncoding.UTF_8), "TEXT")
+                .withName("restricted.pdf.txt")
+                .withReaderGroup(anonymousGroup)
+                .build();
+
+        BitstreamBuilder.createBitstream(context, item,
+                IOUtils.toInputStream("public source", CharEncoding.UTF_8), Constants.CONTENT_BUNDLE_NAME)
+                .withName("public.pdf")
+                .withReaderGroup(anonymousGroup)
+                .build();
+        BitstreamBuilder.createBitstream(context, item,
+                IOUtils.toInputStream(publicToken, CharEncoding.UTF_8), "TEXT")
+                .withName("public.pdf.txt")
+                .withReaderGroup(anonymousGroup)
+                .build();
+
+        // Reindex now that the TEXT bitstreams exist, so the full text field is rebuilt
+        indexingService.indexContent(context, new IndexableItem(item), true);
+        indexingService.commit();
+
+        context.restoreAuthSystemState();
+
+        String adminToken = getAuthToken(admin.getEmail(), password);
+
+        getClient().perform(get("/api/discover/search/objects").param("query", restrictedToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$._embedded.searchResult.page.totalElements", is(0)));
+
+        getClient().perform(get("/api/discover/search/objects").param("query", publicToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$._embedded.searchResult.page.totalElements", is(1)))
+                .andExpect(jsonPath("$._embedded.searchResult._embedded.objects[0]._embedded.indexableObject.id",
+                        is(item.getID().toString())));
+
+        getClient(adminToken).perform(get("/api/discover/search/objects").param("query", publicToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$._embedded.searchResult.page.totalElements", is(1)))
+                .andExpect(jsonPath("$._embedded.searchResult._embedded.objects[0]._embedded.indexableObject.id",
+                        is(item.getID().toString())));
+
+        // The text was never indexed, so an administrator does not find it either
+        getClient(adminToken).perform(get("/api/discover/search/objects").param("query", restrictedToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$._embedded.searchResult.page.totalElements", is(0)));
+    }
+
+    /**
+     * Full text is not indexed when the CLARIN license of the ORIGINAL file does not let anonymous users download it.
+     */
+    @Test
+    public void discoverSearchSkipsFullTextOfFileWithSignInLicense() throws Exception {
+        String signInToken = "zzxsignintokenabc";
+        String anonymousToken = "zzxanonymoustokenxyz";
+
+        Group anonymousGroup = EPersonServiceFactory.getInstance().getGroupService()
+                .findByName(context, Group.ANONYMOUS);
+
+        context.turnOffAuthorisationSystem();
+
+        parentCommunity = CommunityBuilder.createCommunity(context)
+                .withName("Parent Community")
+                .build();
+        Collection col = CollectionBuilder.createCollection(context, parentCommunity)
+                .withName("Collection").build();
+
+        Item item = ItemBuilder.createItem(context, col)
+                .withTitle("Public item with licensed files")
+                .withIssueDate("2020-01-01")
+                .build();
+
+        // Anonymous can read every file, only the license differs
+        Bitstream signInSource = BitstreamBuilder.createBitstream(context, item,
+                IOUtils.toInputStream("sign-in source", CharEncoding.UTF_8), Constants.CONTENT_BUNDLE_NAME)
+                .withName("signin.pdf")
+                .withReaderGroup(anonymousGroup)
+                .build();
+        BitstreamBuilder.createBitstream(context, item,
+                IOUtils.toInputStream(signInToken, CharEncoding.UTF_8), "TEXT")
+                .withName("signin.pdf.txt")
+                .withReaderGroup(anonymousGroup)
+                .build();
+        attachLicense(signInSource, "Sign-in license", Confirmation.ASK_ONLY_ONCE);
+
+        Bitstream anonymousSource = BitstreamBuilder.createBitstream(context, item,
+                IOUtils.toInputStream("anonymous source", CharEncoding.UTF_8), Constants.CONTENT_BUNDLE_NAME)
+                .withName("anonymous.pdf")
+                .withReaderGroup(anonymousGroup)
+                .build();
+        BitstreamBuilder.createBitstream(context, item,
+                IOUtils.toInputStream(anonymousToken, CharEncoding.UTF_8), "TEXT")
+                .withName("anonymous.pdf.txt")
+                .withReaderGroup(anonymousGroup)
+                .build();
+        attachLicense(anonymousSource, "Anonymous license", Confirmation.ALLOW_ANONYMOUS);
+
+        indexingService.indexContent(context, new IndexableItem(item), true);
+        indexingService.commit();
+
+        context.restoreAuthSystemState();
+
+        getClient().perform(get("/api/discover/search/objects").param("query", signInToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$._embedded.searchResult.page.totalElements", is(0)));
+
+        getClient().perform(get("/api/discover/search/objects").param("query", anonymousToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$._embedded.searchResult.page.totalElements", is(1)))
+                .andExpect(jsonPath("$._embedded.searchResult._embedded.objects[0]._embedded.indexableObject.id",
+                        is(item.getID().toString())));
+    }
+
+    private void attachLicense(Bitstream bitstream, String name, Confirmation confirmation) throws Exception {
+        ClarinLicense license = ClarinLicenseBuilder.createClarinLicense(context).build();
+        license.setName(name);
+        license.setConfirmation(confirmation);
+        clarinLicenseService.update(context, license);
+
+        // a new file gets the license of the other files of the item already
+        clarinLicenseResourceMappingService.detachLicenses(context, bitstream);
+        ClarinLicenseResourceMapping mapping =
+                ClarinLicenseResourceMappingBuilder.createClarinLicenseResourceMapping(context).build();
+        mapping.setLicense(license);
+        mapping.setBitstream(bitstream);
+        clarinLicenseResourceMappingService.update(context, mapping);
+    }
+
+    /**
+     * A search query may use the standard query syntax, but not Solr local parameters ("{!...}") or
+     * the magic fields "_query_" / "_val_", which change how Solr parses the query. Those are rejected,
+     * including when they are nested in the middle of the query or hidden with escape sequences.
+     */
+    @Test
+    public void discoverSearchObjectsRejectsSolrLocalParamsInQuery() throws Exception {
+        String join = "{!join from=search.resourceid to=search.resourceid fromIndex=search}*:*";
+
+        getClient().perform(get("/api/discover/search/objects").param("query", join))
+                   .andExpect(status().isBadRequest());
+        getClient().perform(get("/api/discover/search/objects").param("query", "Local OR " + join))
+                   .andExpect(status().isBadRequest());
+        getClient().perform(get("/api/discover/search/objects").param("query", "_val_:\"query($q)\""))
+                   .andExpect(status().isBadRequest());
+        // the standard parser de-escapes before resolving magic fields, so escaped forms are rejected too
+        getClient().perform(get("/api/discover/search/objects")
+                        .param("query", "\\_query\\_:\"\\{\\!join fromIndex=search}*:*\""))
+                   .andExpect(status().isBadRequest());
+        getClient().perform(get("/api/discover/search/objects")
+                        .param("query", "\\u005Fquery\\u005F:\"x\""))
+                   .andExpect(status().isBadRequest());
+        // U+3000 is whitespace to the query parser, so it may separate a magic field from its ":"
+        getClient().perform(get("/api/discover/search/objects").param("query", "_val_" + (char) 0x3000 + ":1"))
+                   .andExpect(status().isBadRequest());
+        // the query parser also skips C-style comments between a field name and its ":"
+        getClient().perform(get("/api/discover/search/objects").param("query", "_val_ /* c */:1"))
+                   .andExpect(status().isBadRequest());
+        // the facets endpoint must reject it up front, as it does not report a failed search as a 400
+        getClient().perform(get("/api/discover/search/facets").param("query", "{!lucene}*:*"))
+                   .andExpect(status().isBadRequest());
+
+        // words that merely contain a magic field name are ordinary search terms
+        getClient().perform(get("/api/discover/search/objects").param("query", "cross_val_score my_query_tool"))
+                   .andExpect(status().isOk());
+    }
+
+    /**
+     * A filter value that only looks like a range ("[" ... " TO " ... "]") must not skip escaping.
+     * With the stricter range check it is escaped to a single literal term that matches nothing, while a
+     * genuine range filter keeps working.
+     */
+    @Test
+    public void discoverSearchObjectsRejectsRangeFilterInjection() throws Exception {
+        context.turnOffAuthorisationSystem();
+        parentCommunity = CommunityBuilder.createCommunity(context).withName("Parent Community").build();
+        Collection col = CollectionBuilder.createCollection(context, parentCommunity).withName("Collection").build();
+        ItemBuilder.createItem(context, col).withTitle("Range A").withIssueDate("2010-10-17").build();
+        ItemBuilder.createItem(context, col).withTitle("Range B").withIssueDate("2018-02-13").build();
+        context.restoreAuthSystemState();
+
+        String payload = "[zzzz1 TO zzzz2] OR "
+                + "{!join from=search.resourceid to=search.resourceid fromIndex=search}*:*"
+                + " OR [zzzz1 TO zzzz2]";
+        getClient().perform(get("/api/discover/search/objects").param("f.title", payload + ",equals"))
+                   .andExpect(status().isOk())
+                   .andExpect(jsonPath("$._embedded.searchResult.page.totalElements", is(0)));
+
+        getClient().perform(get("/api/discover/search/objects").param("f.dateIssued", "[2000 TO 2020],equals"))
+                   .andExpect(status().isOk())
+                   .andExpect(jsonPath("$._embedded.searchResult.page.totalElements", is(2)));
     }
 }
